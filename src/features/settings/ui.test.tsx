@@ -7,7 +7,7 @@ import "./sections";
 import { __resetFolds, isFoldOpen, setFoldOpen } from "./folds";
 import { DEFAULTS, type SettingsValues } from "./schema";
 import { __resetSettingsStore, seedSettings } from "./store";
-import { Confirm, filterOptions, Fold, listStep, Row, segStep, Switch } from "./ui";
+import { Confirm, draftKey, filterOptions, Fold, listStep, Row, segStep, Switch } from "./ui";
 
 const seed = (values: Partial<SettingsValues>) => seedSettings({ values: { ...DEFAULTS, ...values }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
 
@@ -88,6 +88,15 @@ describe("Row", () => {
     expect(bad).toContain('role="alert"');
     expect(bad).toContain("Between 0 and 30 seconds.");
     expect(bad).toContain("set-row is-bad");
+  });
+});
+
+describe("draft fields", () => {
+  it("↵ commits; the first Esc after an edit puts the stored value back; Esc with no edit is the panel's", () => {
+    expect(draftKey("Enter", "7", "10")).toBe("commit");
+    expect(draftKey("Escape", "7", "10")).toBe("revert");
+    expect(draftKey("Escape", "10", "10")).toBeNull();
+    expect(draftKey("a", "7", "10")).toBeNull();
   });
 });
 

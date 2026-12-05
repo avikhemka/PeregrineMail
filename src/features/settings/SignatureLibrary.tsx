@@ -245,7 +245,7 @@ export function SignatureRows({
               New signature…
             </button>
           }
-          tip={google.length ? google.map((a) => `${google.length > 1 ? `${a.email}: ` : ""}${importStatusLine(imports.byAccount[a.id]).text}`).join("\n") : undefined}
+          tip={google.length ? google.map((a) => `${google.length > 1 ? `${a.email}: ` : ""}${importStatusLine(imports.byAccount[a.id]).text}`).join("\n") : null}
           value={running ? "Importing from Gmail…" : undefined}
           state={failed ? { kind: "error", reason: failed.error!.message, n: failed.updated } : saver.state}
           menu={

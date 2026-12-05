@@ -469,7 +469,7 @@ test("Typing in the palette: J, K, G I and Enter-less keys go to the input; noth
   assert.equal(s.cursor.id, before.cursor.id);
 });
 
-test("In a Settings text field Esc leaves the field first, then closes Settings; J/K/Enter/G I in a field change nothing", { covers: ["nav.back@typing", "nav.back@settings", "nav.down@typing", "thread.open@typing"] }, async (app) => {
+test("In a Settings text field Esc undoes an edit, then leaves the field, then closes Settings; J/K/Enter/G I in a field change nothing", { covers: ["nav.back@typing", "nav.back@settings", "nav.down@typing", "thread.open@typing"] }, async (app) => {
   const before = await app.state();
   await app.press("mod+,");
   await app.until((x) => x.dialogs.includes("Settings"), "settings");
@@ -491,9 +491,13 @@ test("In a Settings text field Esc leaves the field first, then closes Settings;
   let s = await app.state();
   assert.ok(s.focus?.editable, "still in the field");
   assert.ok(s.dialogs.includes("Settings"));
+  // What was typed is an edit: the first Esc puts the stored value back, the next leaves the field.
   await app.press("escape");
-  s = await app.until((x) => !x.focus?.editable, "first Esc leaves the field");
-  assert.ok(s.dialogs.includes("Settings"), "Settings still open after the first Esc");
+  s = await app.state();
+  assert.ok(s.focus?.editable && s.dialogs.includes("Settings"), "the first Esc undid the edit and stayed in the field");
+  await app.press("escape");
+  s = await app.until((x) => !x.focus?.editable, "the next Esc leaves the field");
+  assert.ok(s.dialogs.includes("Settings"), "Settings still open after leaving the field");
   await app.press("escape");
   s = await app.until((x) => !x.dialogs.includes("Settings"), "second Esc closes Settings");
   assert.equal(s.cursor.id, before.cursor.id, "the list underneath did not move");

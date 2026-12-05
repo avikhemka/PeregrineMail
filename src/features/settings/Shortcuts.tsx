@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { chordFromEvent, displayKeys, isEditableTarget, isImeKey, keymap, normalizeSequence } from "../../lib/keys";
 import { allConflicts, bindReplacing, bindingProblem, effectiveKeys, findConflicts, knownOverrides, resetCommand, withKeys, type Conflict, type Overrides } from "./keymapEdit";
 import { setSetting, useSettings } from "./store";
-import { Confirm, Kbd, useSettingWriter } from "./ui";
+import { Confirm, Kbd, useSaver, useSettingWriter } from "./ui";
 
 const STEP_MS = 900;
 /** A recording nobody types into ends by itself (no key at all for this long). */
@@ -243,8 +243,10 @@ export function Shortcuts() {
 export function ResetShortcuts() {
   const { values } = useSettings();
   const [confirm, setConfirm] = useState(false);
+  const saver = useSaver();
   const modified = Object.keys(knownOverrides(keymap.definitions(), values["keys.bindings"])).length;
-  if (!modified) return null;
+  // After a reset the button goes; the ✓ stays for its moment.
+  if (!modified) return saver.state.kind === "ok" ? <span key={saver.state.n} className="set-tick" role="img" aria-label="Saved" /> : null;
   if (confirm)
     return (
       <Confirm
@@ -253,13 +255,20 @@ export function ResetShortcuts() {
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
           setConfirm(false);
-          void setSetting("keys.bindings", {});
+          void saver.run(() => setSetting("keys.bindings", {}));
         }}
       />
     );
   return (
-    <button type="button" className="set-btn set-btn--quiet" onClick={() => setConfirm(true)} data-tip={`${modified} changed`}>
-      Reset all…
-    </button>
+    <>
+      {saver.state.kind === "error" && (
+        <span className="set-row-err set-head-err" role="alert">
+          {saver.state.reason}
+        </span>
+      )}
+      <button type="button" className="set-btn set-btn--quiet" onClick={() => setConfirm(true)} data-tip={`${modified} changed`}>
+        Reset all…
+      </button>
+    </>
   );
 }

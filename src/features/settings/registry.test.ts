@@ -2,7 +2,9 @@
 // coverage, and AI groups ordered by `order` so a new group needs no layout edit.
 import { describe, expect, it } from "vitest";
 import "./sections";
-import { allGroups, allRows, groupsFor, registerSettingsGroup, rowDef, sectionId, SECTIONS, type SettingsCtx } from "./registry";
+import * as K from "../../lib/keys";
+import "../ai/settings";
+import { allGroups, allRows, fallbackRow, groupsFor, registerSettingsGroup, rowDef, sectionId, SECTIONS, type SettingsCtx } from "./registry";
 import { DEFAULTS, type SettingKey } from "./schema";
 
 const ctx = (configured: boolean): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured, provider: "openrouter" } });
@@ -66,5 +68,40 @@ describe("settings registry", () => {
     const after = groupsFor("ai", ctx(true)).map((g) => g.id);
     expect(after.indexOf("ai.test60")).toBe(after.indexOf("ai.auto") + 1);
     expect(after.indexOf("ai.usage")).toBe(after.indexOf("ai.test60") + 1);
+  });
+});
+
+describe("settings registry: links that must land", () => {
+  it("every static <Row id> in the sections resolves to a registry row (its label, tip, search)", () => {
+    const files = import.meta.glob(["./sections/*.tsx", "./SignatureLibrary.tsx", "./NativeSettings.tsx", "../ai/settings/*.tsx", "../ai/style.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    const ids = Object.values(files).flatMap((src) => [...src.matchAll(/<(?:Row|Fold)[^>]*?\s(?:id|rowId)="([^"]+)"/g)].map((m) => m[1]));
+    expect(ids.length).toBeGreaterThan(30);
+    // Folds name their own ids (not rows); everything else must be a row.
+    const folds = new Set(allRows().flatMap((r) => (r.fold ? [r.fold] : [])));
+    const missing = ids.filter((id) => !rowDef(id) && !folds.has(id));
+    expect(missing).toEqual([]);
+  });
+
+  it("a row shown only under another falls back to it; gated AI rows fall back to the key", () => {
+    expect(fallbackRow("time.remindWeekdays")).toBe("time.remindAuto");
+    expect(fallbackRow("time.remindDays")).toBe("time.remindAuto");
+    expect(fallbackRow("reading.imagesOrg")).toBe("reading.images");
+    expect(fallbackRow("ai.model")).toBe("ai.key");
+    expect(fallbackRow("ai.jobs")).toBe("ai.key");
+    expect(fallbackRow("ai.styleNotes:acc1")).toBe("ai.style");
+    expect(fallbackRow("ai.style")).toBe("ai.key");
+    expect(fallbackRow("accounts.addAlias")).toBe("accounts.list");
+    expect(fallbackRow("ai.key")).toBeUndefined();
+    expect(fallbackRow("compose.undoSend")).toBeUndefined();
+  });
+
+  it("no palette “Settings: <label>” repeats a command's title", () => {
+    const titles = Object.entries(K)
+      .filter(([k, v]) => k.endsWith("_COMMANDS") && Array.isArray(v))
+      .flatMap(([, v]) => (v as { title: string }[]).map((d) => d.title.toLowerCase()));
+    for (const r of allRows().filter((x) => x.palette)) {
+      const t = `settings: ${r.label.toLowerCase()}`;
+      expect(titles.filter((x) => x === t || x.startsWith(`${t} `)), r.id).toEqual([]);
+    }
   });
 });

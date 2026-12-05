@@ -18,6 +18,7 @@ registerSettingsGroup({
   order: 50,
   title: "Automatic",
   when: (c) => c.ai.configured,
+  fallback: "ai.key",
   rows: [
     { id: "ai.autoSummaries", label: "Summaries", tip: "Summarises new mail in the background, using your key within the daily limits.", keywords: ["automatic", "background", "one-line summary"], keys: ["ai.auto.summaries"] },
     { id: "ai.autoCategories", label: "Categories", tip: "Sorts new mail into your AI categories in the background.", keywords: ["automatic", "sort", "classify"], keys: ["ai.auto.categorize"] },

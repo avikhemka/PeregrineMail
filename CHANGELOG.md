@@ -17,11 +17,11 @@ Settings, rebuilt: one line per setting, details on hover, and the rare stuff fo
 ### Improved
 - Settings is nine sections instead of eleven, each on a key: `⌘1` Accounts, `⌘2` Compose, `⌘3` Reading, `⌘4` Notifications, `⌘5` Time, `⌘6` Shortcuts, `⌘7` AI, `⌘8` General, `⌘9` What's New. `⌘,` reopens the section you were last in.
 - The explanations under every setting are gone. Hover a setting's name (or rest on it with the keyboard) for a one-line description.
-- Settings you rarely touch sit behind a fold (Advanced, Time words, Exceptions, Per job, Limits). A dot on a closed fold means something inside is changed from its default.
+- Settings you rarely touch sit behind a fold (Time words, Exceptions, From rules, Per job, Limits). A dot on a closed fold means something inside is changed from its default.
 - Where things moved: signatures, message font, undo send and snippets are together in Compose; names, aliases, From rules and "Your domains" (was Internal domains) are in Accounts; time zone, working hours and reminders are in Time; theme is in General; the "New email from anywhere" hotkey is in Shortcuts; split editing is under Notifications.
 - Time zone offers every zone and follows your Mac by default.
 - AI settings look and behave like the rest of Settings, and every change confirms with a tick or shows its error next to the setting.
-- From the keyboard: `→` moves from the section list into the settings, `↓` / `↑` move between them, `←` goes back.
+- From the keyboard: `→` moves from the section list into the settings, `↓` / `↑` move between them (out of text fields too), `←` goes back. `Esc` in a field you edited puts the old value back.
 
 ### Under the hood
 - Settings sections are built from a registry, so a feature adds its settings without editing the Settings panel.

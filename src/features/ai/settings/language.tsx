@@ -11,6 +11,7 @@ registerSettingsGroup({
   order: 40,
   title: "Language",
   when: (c) => c.ai.configured,
+  fallback: "ai.key",
   rows: [
     { id: "ai.summaryLanguage", label: "Summary language", tip: "Summaries and answers are written in it, whatever the mail’s language.", keywords: ["language", "summaries"], keys: ["ai.summaryLanguage"] },
     { id: "ai.translateTo", label: "Translate to", tip: "The language ⇧T translates a conversation into.", keywords: ["translation", "language"], keys: ["ai.translateTo"] },

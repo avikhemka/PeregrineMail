@@ -86,8 +86,10 @@ describe("Per job (Settings › AI)", () => {
     expect(html).toContain("Writing drafts");
     expect(html).toContain("Claude Sonnet 4.5");
     expect(html).toContain("$3 in · $15 out");
-    expect(html).toContain("Default (GPT-5 Mini)");
-    expect(html).toContain("$0.25 in · $2 out");
+    // A job on the default says only "Default" (the name in its tip, no price repeated).
+    expect(html).toContain(">Default<");
+    expect(html).toContain('data-tip="Default: GPT-5 Mini"');
+    expect(html).not.toContain("$0.25 in · $2 out");
     expect(html).toContain("OpenRouter no longer offers gone/model; using the default.");
     expect(html).toContain(">Reset all<");
   });
@@ -105,16 +107,17 @@ describe("Per job (Settings › AI)", () => {
     const s = status({ providers: { openrouter: { configured: true, defaultModel: "openai/gpt-5-mini" } } });
     const html = render(s, "openrouter", OR_MODELS);
     expect(html).not.toContain(">Reset all<");
-    expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(8);
+    expect(html.match(/>Default</g)).toHaveLength(8);
+    expect(html.match(/data-tip="Default: GPT-5 Mini"/g)).toHaveLength(8);
   });
 
   it("switching provider shows that provider's own choices", () => {
     const html = render(status(), "anthropic", CLAUDE_MODELS);
-    expect(html).toContain("Default (Claude Opus 5.5)");
+    expect(html).toContain('data-tip="Default: Claude Opus 5.5"');
     expect(html).toContain("Claude Haiku 5.5");
     expect(html).not.toContain("Claude Sonnet 4.5");
     expect(html).not.toContain("no longer offers");
-    expect(html.match(/>Default \(Claude Opus 5\.5\)</g)).toHaveLength(7);
+    expect(html.match(/data-tip="Default: Claude Opus 5\.5"/g)).toHaveLength(7);
   });
 
   it("Reset all calls back once", () => {

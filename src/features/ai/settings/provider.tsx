@@ -96,7 +96,7 @@ function ProviderRows() {
   const showField = !configured || replacing;
   return (
     <>
-      <Row id="ai.provider" state={sw.state}>
+      <Row id="ai.provider" state={sw.state} menu={showField ? undefined : <RowMenu label="" items={[]} keepSlot />}>
         <div
           className="set-seg"
           role="radiogroup"
@@ -187,7 +187,7 @@ function ProviderRows() {
           label={info.keyName}
           state={key.state}
           value={unchecked ? <span data-tip="It will be checked on first use.">Saved, not yet checked</span> : "Saved"}
-          menu={<RowMenu label={`More for the ${info.keyName}`} items={[{ label: "Remove…", danger: true, onSelect: () => setConfirm(true) }]} />}
+          menu={<RowMenu label={`More for the ${info.keyName}`} shown items={[{ label: "Remove…", danger: true, onSelect: () => setConfirm(true) }]} />}
         >
           <button type="button" className="set-btn" data-jump="ai.key" onClick={() => setReplacing(true)}>
             Replace…

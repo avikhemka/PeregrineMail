@@ -29,7 +29,12 @@ registerSettingsGroup({
   section: "ai",
   order: 90,
   when: (c) => c.ai.configured,
-  rows: [{ id: "ai.spend", label: "Usage", tip: "Counted on this Mac from what each request used.", keywords: ["spend", "cost", "billing", "money", "tokens"], fold: "ai.spend" }],
+  fallback: "ai.key",
+  rows: [
+    { id: "ai.spend", label: "Usage", tip: "Counted on this Mac from what each request used.", keywords: ["spend", "cost", "billing", "money", "tokens"], fold: "ai.spend" },
+    { id: "ai.spendOpenRouter", label: "OpenRouter total", tip: "OpenRouter’s own count for this key, other apps included.", keywords: ["credits", "balance"], fold: "ai.spend" },
+    { id: "ai.spendClear", label: "Clear history…", keywords: ["reset usage", "delete usage"], fold: "ai.spend" },
+  ],
   render: () => <Usage />,
 });
 

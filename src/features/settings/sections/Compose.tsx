@@ -1,5 +1,5 @@
 // Settings › Compose: signatures and which address uses which, the message font, undo send, send
-// and mark done, snippets (CMP-11) and, folded, late scheduled sends.
+// and mark done, snippets (CMP-11) and late scheduled sends.
 
 import { useState, useSyncExternalStore } from "react";
 import { useAppData } from "../../../app/data";
@@ -31,7 +31,7 @@ registerSettingsGroup({
   order: 10,
   title: "Signatures",
   rows: [
-    { id: "compose.signatures", label: "Signatures", keywords: ["signature", "sign-off", "footer", "gmail import"], palette: true },
+    { id: "compose.signatures", label: "Signatures", keywords: ["signature", "sign-off", "footer", "gmail import"] },
     { id: "compose.sigNew", label: "New signature…", tip: "Import from Gmail is in the ⋯ menu; edits here don’t sync back.", keywords: ["gmail", "import", "signature"] },
   ],
   render: () => <Signatures />,
@@ -57,7 +57,8 @@ registerSettingsGroup({
     { id: "compose.undoSend", label: "Undo send", tip: "Holds each send this long so you can take it back.", keywords: ["unsend", "delay", "cancel send"], keys: ["undoSendSeconds"], palette: true },
     { id: "compose.sendAndMarkDone", label: "Send and mark done", tip: "Replies start with mark done ticked; untick it per reply.", keywords: ["archive", "done"], keys: ["compose.sendAndMarkDone"] },
     { id: "compose.snippets", label: "Snippets", tip: "Type ; and the trigger in a message, then Space, to insert the text.", keywords: ["templates", "canned", "text expansion"], keys: ["compose.snippets"], palette: true },
-    { id: "compose.lateSends", label: "Ask before late sends", tip: "If the Mac slept through a scheduled send, ask before sending it this late.", keywords: ["scheduled", "send later", "asleep"], fold: "compose.advanced", keys: ["sendLateThresholdMinutes"] },
+    { id: "compose.snippetNew", label: "New snippet…", keywords: ["add snippet", "template"], fold: "compose.snippets" },
+    { id: "compose.lateSends", label: "Ask before late sends", tip: "If the Mac slept through a scheduled send, ask before sending it this late.", keywords: ["scheduled", "send later", "asleep"], keys: ["sendLateThresholdMinutes"] },
   ],
   render: () => <Writing />,
 });
@@ -128,9 +129,7 @@ function Writing() {
       <Fold id="compose.snippets" rowId="compose.snippets" label="Snippets" count={snippets.length || undefined}>
         {() => <Snippets />}
       </Fold>
-      <Fold id="compose.advanced" label="Advanced">
-        {() => <LateSends />}
-      </Fold>
+      <LateSends />
     </>
   );
 }

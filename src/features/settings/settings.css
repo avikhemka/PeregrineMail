@@ -14,6 +14,10 @@
   animation: pg-fade var(--dur-3) var(--ease-out);
 }
 .set-sheet {
+  /* Wells (fold bodies, segmented tracks, chips, pills) sit on --surface-raised; --sunken is
+   * nearly the same colour as it in dark, so the well is mixed from ink instead. */
+  --set-well: var(--sunken);
+  --set-thumb: #ffffff;
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   width: min(980px, 100%);
@@ -156,6 +160,9 @@
 .set-head-act {
   display: inline-flex;
   align-items: center;
+}
+.set-head-act .set-row-err {
+  padding: 0 var(--s-2) 0 0;
 }
 .set-head-act .set-confirm {
   border: 0;
@@ -362,7 +369,7 @@
   width: 40%;
   margin: 14px 12px;
   border-radius: var(--r-1);
-  background: var(--sunken);
+  background: var(--set-well);
 }
 .set-skel-inline {
   display: inline-block;
@@ -395,10 +402,33 @@
 .set-row--cols:hover {
   background: none !important;
 }
+/* A caption row belongs to the row under it. */
+.set-row--cols + .set-row {
+  border-top: 0;
+}
 .set-col-h {
   width: 140px;
   color: var(--ink-3);
   font-size: var(--text-xs);
+}
+.set-col-h.is-time {
+  width: 72px;
+  font-size: var(--text-2xs);
+}
+.set-acct-chev {
+  margin: 0 4px 0 2px;
+  cursor: pointer;
+}
+.set-acct.is-open .set-acct-chev {
+  transform: rotate(45deg);
+}
+.set-row[tabindex="-1"]:focus {
+  outline: none;
+}
+.set-row[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 8px;
 }
 .set-inline {
   display: inline-flex;
@@ -523,14 +553,29 @@
   font-variant-numeric: tabular-nums;
 }
 .set-num {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  width: 72px;
+}
+/* The unit sits inside the field, so a number's border ends where a select's does. */
+.set-num .set-field--num {
+  width: 100%;
+}
+.set-num.has-unit .set-field--num {
+  padding-right: 30px;
 }
 .set-unit {
-  min-width: 14px;
+  position: absolute;
+  right: 8px;
   color: var(--ink-3);
   font-size: var(--text-sm);
+  pointer-events: none;
+}
+.set-words {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 .set-textarea {
   width: 100%;
@@ -558,7 +603,7 @@
   width: 30px;
   height: 18px;
   border-radius: var(--r-pill);
-  background: var(--rule-strong);
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
   transition: background var(--dur-2) var(--ease-out);
 }
 .set-switch-track::after {
@@ -569,7 +614,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--surface-raised);
+  background: var(--set-thumb);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
   transition: transform var(--dur-2) var(--ease-out);
 }
@@ -591,7 +636,7 @@
   display: inline-flex;
   padding: 2px;
   border-radius: var(--r-2);
-  background: var(--sunken);
+  background: var(--set-well);
 }
 .set-seg button {
   display: inline-flex;
@@ -767,6 +812,10 @@
 .set-more-wrap.is-open {
   opacity: 1;
 }
+.set-more-slot {
+  width: 24px;
+  height: 24px;
+}
 .set-more {
   width: 24px;
   height: 24px;
@@ -789,7 +838,7 @@
   height: 18px;
   padding: 0 7px;
   border-radius: var(--r-pill);
-  background: var(--sunken);
+  background: var(--set-well);
   color: var(--ink-2);
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
@@ -824,7 +873,7 @@
   height: 24px;
   padding: 0 4px 0 var(--s-2);
   border-radius: var(--r-pill);
-  background: var(--sunken);
+  background: var(--set-well);
   font-size: var(--text-sm);
 }
 .set-chip-x {
@@ -885,8 +934,10 @@
   background: var(--accent);
 }
 .set-fold-body {
+  /* flow-root: an editor's bottom margin stays inside the tint. */
+  display: flow-root;
   border-top: 1px solid var(--rule);
-  background: var(--sunken);
+  background: var(--set-well);
   padding-left: 16px;
   animation: set-open 120ms var(--ease-out);
 }
@@ -996,7 +1047,7 @@
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  background: var(--sunken);
+  background: var(--set-well);
   color: var(--ink-3);
   font-size: 9px;
   font-weight: var(--weight-bold);
@@ -1418,7 +1469,7 @@
 .wn-list code {
   padding: 0 3px;
   border-radius: 3px;
-  background: var(--sunken);
+  background: var(--set-well);
   font-family: var(--font-mono);
   font-size: 0.92em;
 }
@@ -1436,4 +1487,11 @@
 }
 .wn-more {
   margin-top: var(--s-2);
+}
+
+/* ── dark ────────────────────────────────────────────────────────────── */
+
+:root[data-theme="dark"] .set-sheet {
+  --set-well: color-mix(in srgb, var(--ink) 7%, var(--surface-raised));
+  --set-thumb: #d9d4ca;
 }

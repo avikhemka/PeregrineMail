@@ -26,6 +26,7 @@ registerSettingsGroup({
   rows: [
     { id: "accounts.list", label: "Accounts and addresses", tip: "Click an account for its addresses: their names, the default, and aliases.", keywords: ["mailbox", "sign in", "remove account", "sync", "name", "display name", "alias", "send as", "default address", "identity"] },
     { id: "accounts.add", label: "Add account…", keywords: ["new account", "gmail", "outlook", "imap"] },
+    { id: "accounts.addAlias", label: "Add address…", tip: "Must already be a send-as alias with your provider.", keywords: ["alias", "send as"], parent: "accounts.list" },
   ],
   render: () => <AccountList />,
 });
@@ -123,7 +124,7 @@ function AccountRow({ account: a, identities, reloadAccounts, reloadIdentities }
         tip={null}
         state={reauthErr ? { kind: "error", reason: reauthErr, n: 1 } : saver.state}
         label={
-          <button type="button" className="set-row-btn set-acct-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <button type="button" className="set-row-btn set-acct-btn" aria-expanded={open} onClick={() => setOpen(!open)} data-tip="Addresses and names">
             <span className="acc-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
             <span className="set-acct-email">{a.email}</span>
             <span className={`set-glyph set-glyph--${a.provider}`} data-tip={PROVIDER_TIP[a.provider] ?? providerLabel(a.provider)} aria-label={providerLabel(a.provider)} />
@@ -143,6 +144,7 @@ function AccountRow({ account: a, identities, reloadAccounts, reloadIdentities }
             </button>
           )
         )}
+        <span className="set-fold-chev set-acct-chev" aria-hidden="true" onClick={() => setOpen(!open)} />
       </Row>
       {open && (
         <div className="set-fold-body">
@@ -179,7 +181,7 @@ function AddressRow({ ident, own, onChanged }: { ident: Identity; own: boolean; 
           </span>
         ) : undefined
       }
-      menu={items.length ? <RowMenu label={`More for ${ident.email}`} items={items} /> : undefined}
+      menu={<RowMenu label={`More for ${ident.email}`} items={items} keepSlot />}
     >
       <input
         className="set-field set-field--text"
@@ -219,6 +221,7 @@ function AddAlias({ accountId, onChanged }: { accountId: string; onChanged: () =
     return (
       <Row
         id="accounts.addAlias"
+        state={saver.state}
         label={
           <button type="button" className="set-row-btn" onClick={() => setAdding(true)}>
             Add address…
@@ -227,7 +230,7 @@ function AddAlias({ accountId, onChanged }: { accountId: string; onChanged: () =
       />
     );
   return (
-    <Row id="accounts.addAlias" tip={null} label="New address" state={saver.state}>
+    <Row id="accounts.addAlias" label="New address" state={saver.state}>
       <form
         className="set-inline"
         onSubmit={(e) => {
@@ -252,7 +255,28 @@ function AddAlias({ accountId, onChanged }: { accountId: string; onChanged: () =
   );
 }
 
+const FROM_RULES_TIP = "Mail to these domains starts from the chosen address.";
+
+/** The From rules list, loaded once for the fold's count and its rows. */
+function useFromRules() {
+  const [rules, setRules] = useState<FromRule[] | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const load = () =>
+    settingsApi.fromRulesList().then(
+      (r) => (setRules(r), setLoadErr(null)),
+      (e) => {
+        setRules((r) => r ?? []);
+        setLoadErr(`Couldn’t load rules: ${errorText(e)}`);
+      },
+    );
+  useEffect(() => {
+    void load();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { rules, load, loadErr };
+}
+
 function MailRows() {
+  const rules = useFromRules();
   const offline = useSetting("sync.bodyWindowDays");
   const domains = useSetting("internalDomains");
   const choices: [BodyWindow, string][] = BODY_WINDOW_CHOICES.some(([c]) => c === offline.value) ? BODY_WINDOW_CHOICES : [...BODY_WINDOW_CHOICES, [offline.value, bodyWindowLabel(offline.value)]];
@@ -276,8 +300,8 @@ function MailRows() {
           />
         }
       />
-      <Fold id="accounts.advanced" label="Advanced">
-        {() => <FromRules />}
+      <Fold id="accounts.advanced" label="From rules" tip={FROM_RULES_TIP} count={rules.rules?.length || undefined}>
+        {() => <FromRules {...rules} />}
       </Fold>
     </>
   );
@@ -289,24 +313,15 @@ export function bodyWindowLabel(v: BodyWindow): string {
   return v === 1 ? "1 day" : `${v} days`;
 }
 
-function FromRules() {
+function FromRules({ rules, load, loadErr }: { rules: FromRule[] | null; load: () => Promise<unknown>; loadErr: string | null }) {
   const { list: identities } = useIdentityList();
   const saver = useSaver();
-  const [rules, setRules] = useState<FromRule[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [domain, setDomain] = useState("");
   const [ident, setIdent] = useState("");
-  const load = () =>
-    settingsApi.fromRulesList().then(
-      (r) => setRules(r),
-      (e) => {
-        setRules([]);
-        saver.fail(`Couldn’t load rules: ${errorText(e)}`);
-      },
-    );
   useEffect(() => {
-    void load();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (loadErr) saver.fail(loadErr);
+  }, [loadErr]); // eslint-disable-line react-hooks/exhaustive-deps
   const ids = identities ?? [];
   const label = (id: string) => ids.find((i) => i.id === id)?.email ?? "(removed address)";
   const options = (current?: string) => [...(current && !ids.some((i) => i.id === current) ? [{ value: current, label: label(current) }] : []), ...ids.map((i) => ({ value: i.id, label: i.email }))];

@@ -228,6 +228,10 @@ Status: **K** kept in place, **M** moved, **G** merged, **F** behind a fold, **�
 
 ### 2.2 Neutral defaults (productization)
 
+> **Deferred to a follow-up.** Not in this branch: `internalDomains` still defaults to the old
+> list in `schema.ts` and `registry.rs`, there are no account-derived chips, and no migration
+> (nor `migration.test.ts`, §8.1). The time zone and sample phrase items below are done.
+
 - `internalDomains` default becomes `[]` (TS `DEFAULTS` and `registry.rs`). The effective list is
   the stored list plus domains derived from signed-in accounts, minus public mail domains
   (gmail.com, outlook.com, hotmail.com, live.com, yahoo.com, icloud.com, me.com, proton.me,
@@ -577,6 +581,7 @@ are defined here.
 3. Sections in order: General, Reading, Notifications, Time, Compose, Accounts, Shortcuts, AI,
    What's New.
 4. Defaults and migration (TS `DEFAULTS`, `registry.rs`, one-time `internalDomains` write).
+   **Deferred** with §2.2.
 5. `keys.ts` commands, `Shell.tsx` `openSettings`, palette row entries, `tooltip.ts` `showFor`.
 6. Tests and e2e (§8), "after" screenshots (§9), CHANGELOG (§10).
 
@@ -608,7 +613,7 @@ attributes (lines 269 and 298).
 - `ui.test.tsx`: `Fold` remembers its state and shows the changed dot; `Select` filters and
   handles ↓/↑/↵/Esc; `Segmented` ←/→; `useSetting` shows ✓ on success and the inline error on
   failure; `Confirm` Esc cancels.
-- `migration.test.ts`: absent `internalDomains` → old default written once; present → untouched;
+- `migration.test.ts` (**deferred** with §2.2): absent `internalDomains` → old default written once; present → untouched;
   derived domains exclude public mail domains.
 - Update existing suites to the new structure: `settings.test.ts`, `imageSettings.test.tsx`,
   `nativeSettings.test.tsx`, `offline.test.tsx`, `signatureLibrary.test.tsx`,
@@ -650,18 +655,22 @@ Regenerate `inventory.json` (`node tests/e2e-shortcuts/inventory.mjs`) for the f
 Reuse the audit script (`shots.mjs`, change `OUT` to `build/settings-shots/after/`), 1440×900,
 mock flags `?threads=300&newmail=0&ai=configured`, light and dark, viewport and full-height.
 
-- [ ] Each of the nine sections, folds closed (18 shots + 18 full)
-- [ ] Each section with every fold open
-- [ ] Accounts: one account expanded; sign-in needed; remove confirm
-- [ ] Compose: signature editor open; "Gmail differs" pill; snippets fold with the form
-- [ ] Reading: "People you know" (nested rows) and "Never"
-- [ ] Notifications: nothing selected; a split with a rule error
-- [ ] Time: Time words open with a typed phrase
-- [ ] Shortcuts: recording; a clash; search with no match
-- [ ] AI: no key; key saved; model list open; Per job open; Style notes open; Usage open; a save error
-- [ ] Search: results; no match
-- [ ] A row hover showing ⓘ and its tip; a tip shown from keyboard focus
-- [ ] Ignored-settings banner, closed and with Details open
+States beyond the sections use more mock flags: `needsauth=1` (sign-in needed), no `ai` (no key),
+`settingsfail=<key>` (a write that fails), `settingswarn=1` (ignored settings), `spliterror=1`
+(a split with a rule error). Shot names: `state-<name>-<light|dark>.png`.
+
+- [x] Each of the nine sections, folds closed (18 shots + 18 full)
+- [x] Each section with every fold open
+- [x] Accounts: one account expanded; sign-in needed; remove confirm
+- [x] Compose: signature editor open; "Gmail differs" pill; snippets fold with the form
+- [x] Reading: "People you know" (nested rows) and "Never"
+- [x] Notifications: nothing selected; a split with a rule error
+- [ ] Time: Time words open with a typed phrase (shot: open, with a hover tip on Later)
+- [ ] Shortcuts: recording; a clash; search with no match (no-match not shot)
+- [x] AI: no key; key saved; model list open; Per job open; Style notes open; Usage open; a save error
+- [x] Search: results; no match
+- [x] A row hover showing ⓘ and its tip; a tip shown from keyboard focus
+- [x] Ignored-settings banner, closed and with Details open
 - [ ] `metrics.json` after: narration words per section (target under 25), scroll height (target
       one screen with folds closed, except Shortcuts and What's New), `[title]` count 0
 

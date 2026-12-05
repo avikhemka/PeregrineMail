@@ -12,7 +12,7 @@ registerSettingsGroup({
   id: "notify.main",
   section: "notifications",
   order: 10,
-  rows: [{ id: "notify.enabled", label: "Notifications", tip: "One banner per new conversation in the splits below; muted ones never notify.", keywords: ["banner", "alert", "dock badge"], keys: ["notify.enabled"], palette: true }],
+  rows: [{ id: "notify.enabled", label: "Show notifications", tip: "One banner per new conversation in the splits below; muted ones never notify.", keywords: ["notifications", "banner", "alert", "dock badge"], keys: ["notify.enabled"] }],
   render: () => <Enabled />,
 });
 
@@ -88,7 +88,7 @@ function NotifyFor() {
         </>
       )}
       <Row id="notify.editSplits">
-        <button type="button" className="set-btn set-btn--quiet" onClick={() => open("splits.new")}>
+        <button type="button" className="set-btn" onClick={() => open("splits.new")}>
           New split…
         </button>
         <button type="button" className="set-btn" onClick={() => open("splits.edit")}>

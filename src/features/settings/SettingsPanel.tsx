@@ -6,11 +6,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppData } from "../../app/data";
 import { useCommand } from "../../app/keyboard";
 import { showTipFor } from "../../app/tooltip";
-import { keymap } from "../../lib/keys";
+import { isImeKey, keymap } from "../../lib/keys";
 import type { SettingsFocus } from "../ai/store";
 import { useAiSettingsCtx } from "../ai/settings/state";
 import { setFoldOpen } from "./folds";
-import { groupsFor, rememberSection, rowDef, searchSettings, sectionTitle, SECTIONS, type SearchExtra, type SearchHit, type SectionId, type SettingsCtx } from "./registry";
+import { fallbackRow, groupsFor, settingsSearchExtras, rememberSection, rowDef, searchSettings, sectionTitle, SECTIONS, type SearchExtra, type SearchHit, type SectionId, type SettingsCtx } from "./registry";
 import { dismissWarnings, useSettings } from "./store";
 import { shellCallbacks } from "./shell";
 import { Box } from "./ui";
@@ -88,6 +88,7 @@ export function SettingsPanel({
   const search = useRef<HTMLInputElement>(null);
   const navRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [details, setDetails] = useState(false);
+  const focusNavRef = useRef<() => void>(() => {});
   shellCallbacks.addAccount = onAddAccount;
   shellCallbacks.close = onClose;
 
@@ -98,8 +99,17 @@ export function SettingsPanel({
   const setCurRef = useRef(setCur);
   setCurRef.current = setCur;
 
-  /** Switch section, open the row's fold, then (effect below) scroll to it, focus it, flash it. */
+  /** Switch section, open the row's fold, then (effect below) scroll to it, focus it, flash it.
+   *  A section result ("section:time") switches and puts the cursor on its nav item. */
   const goTo = (row: string) => {
+    if (row.startsWith("section:")) {
+      const i = SECTIONS.findIndex((s) => s.id === row.slice(8));
+      if (i < 0) return;
+      setQ("");
+      setCur(SECTIONS[i].id);
+      requestAnimationFrame(() => navRefs.current[i]?.focus({ preventScroll: true }));
+      return;
+    }
     const def = row.startsWith("shortcuts.cmd:") ? { section: "shortcuts" as SectionId, fold: undefined } : rowDef(row);
     if (!def) return;
     if (def.fold) setFoldOpen(def.fold, true);
@@ -135,20 +145,30 @@ export function SettingsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Land: wait for the row (a section mounts, a fold opens, AI status arrives), then show it.
+  // Land: wait for the row (a section mounts, a fold opens, AI status arrives), then show it. A
+  // row that is only shown under another ("Weekdays only" under Remind automatically, every AI
+  // row under a saved key) lands on that one when it is still missing after a moment.
   useEffect(() => {
     if (!land) return;
     let tries = 0;
     let raf = 0;
     let flash: ReturnType<typeof setTimeout> | undefined;
+    const locate = (row: string) => {
+      const el = body.current?.querySelector<HTMLElement>(`[data-setting-id="${CSS.escape(row)}"]`);
+      const target = body.current?.querySelector<HTMLElement>(`[data-jump="${CSS.escape(row)}"]`) ?? (el ? anchorOf(el) : null);
+      return el && target ? { el, target } : null;
+    };
     const find = () => {
-      const sel = `[data-setting-id="${CSS.escape(land.row)}"]`;
-      const el = body.current?.querySelector<HTMLElement>(sel);
-      const target = body.current?.querySelector<HTMLElement>(`[data-jump="${CSS.escape(land.row)}"]`) ?? (el ? anchorOf(el) : null);
-      if (!el || !target) {
+      let hit = locate(land.row);
+      if (!hit && tries >= 20) {
+        for (let fb = fallbackRow(land.row), n = 0; fb && !hit && n < 4; fb = fallbackRow(fb), n++) hit = locate(fb);
+      }
+      if (!hit) {
         if (++tries < 90) raf = requestAnimationFrame(find);
+        else focusNavRef.current();
         return;
       }
+      const { el, target } = hit;
       el.scrollIntoView({ block: "center" });
       target.focus({ preventScroll: true });
       el.classList.add("is-flash");
@@ -162,11 +182,17 @@ export function SettingsPanel({
   }, [land]);
 
   // Esc: leave a field, then clear the search, then close. (Menus, lists and confirms take their
-  // own Esc first.)
+  // own Esc first; a field with an uncommitted edit puts its value back first.) Leaving a field
+  // keeps the cursor on its row, so ↓/↑ go on from there.
   useCommand("nav.back", () => {
     const a = document.activeElement as HTMLElement | null;
     if (a && sheet.current?.contains(a) && FIELD(a)) {
+      const row = a !== search.current ? a.closest<HTMLElement>(ROWS) : null;
       a.blur();
+      if (row) {
+        row.tabIndex = -1;
+        row.focus({ preventScroll: true });
+      } else if (a !== search.current) focusNavRef.current();
       return true;
     }
     if (q) {
@@ -231,18 +257,20 @@ export function SettingsPanel({
   }, []);
 
   const focusNav = () => navRefs.current[SECTIONS.findIndex((s) => s.id === cur)]?.focus();
+  focusNavRef.current = focusNav;
   const focusFirst = () => {
     const first = [...(body.current?.querySelectorAll(ROWS) ?? [])].map(anchorOf).find((a): a is HTMLElement => !!a);
     first?.focus();
   };
 
-  // In the content: ↓/↑ go from row to row, ← back to the section list.
+  // In the content: ↓/↑ go from row to row (from a one-line field too: leaving it commits it, as
+  // Tab does), ← back to the section list (not from a field, where it moves the caret).
   const contentKeys = (e: React.KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || isImeKey(e.nativeEvent)) return;
     const t = e.target as HTMLElement;
-    if (FIELD(t) || t.closest(".set-pop, [role=listbox], [role=menu], .ai-job-pop, .set-sig")) return;
+    if (t.isContentEditable || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.closest(".set-pop, [role=listbox], [role=menu], .ai-job-pop, .set-sig, .set-snip-form")) return;
     if (e.key === "ArrowLeft") {
-      if (t.closest("[role=radiogroup]")) return;
+      if (FIELD(t) || t.closest("[role=radiogroup]")) return;
       e.preventDefault();
       focusNav();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -262,10 +290,7 @@ export function SettingsPanel({
     }
   };
 
-  const extra = useMemo<SearchExtra[]>(
-    () => keymap.definitions().map((d) => ({ id: `shortcuts.cmd:${d.id}`, section: "shortcuts" as SectionId, label: d.title, keywords: [d.id] })),
-    [],
-  );
+  const extra = useMemo<SearchExtra[]>(() => settingsSearchExtras(keymap.definitions()), []);
   const hits: SearchHit[] = useMemo(() => searchSettings(q, undefined, extra), [q, extra]);
   const groups = loaded ? groupsFor(cur, ctx) : [];
   const actions = groups.filter((g) => g.action);
@@ -335,8 +360,8 @@ export function SettingsPanel({
                   ref={(el) => {
                     navRefs.current[i] = el;
                   }}
-                  className={`set-nav-item${cur === s.id ? " is-active" : ""}`}
-                  aria-current={cur === s.id ? "page" : undefined}
+                  className={`set-nav-item${cur === s.id && !q.trim() ? " is-active" : ""}`}
+                  aria-current={cur === s.id && !q.trim() ? "page" : undefined}
                   onClick={() => {
                     setQ("");
                     setCur(s.id);
@@ -440,11 +465,17 @@ function SearchResults({ q, hits, active, onPick, onHover, onClear }: { q: strin
     <ul className="set-results" role="listbox" aria-label="Settings found">
       {hits.map((h, i) => (
         <li key={h.id} role="option" aria-selected={i === active} className={`set-result${i === active ? " is-active" : ""}`} onMouseMove={() => onHover(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(h.id)}>
-          <span className="set-result-sec">{sectionTitle(h.section)}</span>
-          <span className="set-result-sep" aria-hidden="true">
-            ›
-          </span>
-          <span className="set-result-label">{h.label}</span>
+          {h.id.startsWith("section:") ? (
+            <span className="set-result-label">{h.label}</span>
+          ) : (
+            <>
+              <span className="set-result-sec">{sectionTitle(h.section)}</span>
+              <span className="set-result-sep" aria-hidden="true">
+                ›
+              </span>
+              <span className="set-result-label">{h.label}</span>
+            </>
+          )}
         </li>
       ))}
     </ul>

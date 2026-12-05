@@ -2497,23 +2497,24 @@ test("Settings search: ⌘F and / focus it; ↵ on a result in a fold opens the 
 
 test("Settings folds: Space opens and closes one; it is still open when Settings opens again", { covers: ["settings.fold@settings"] }, async (app) => {
   await CTX.settings(app);
-  await app.press("mod+8");
-  await app.until((s) => s.settingsSection === "General", "General");
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
   const fold = '.set-fold[aria-expanded]';
+  const inside = '[data-setting-id="time.try"]';
   const open = () => app.eval((f) => document.querySelector(f)?.getAttribute("aria-expanded"), fold);
   await app.eval((f) => document.querySelector(f)?.focus(), fold);
   await app.press("space");
-  await app.page.waitForSelector('[data-setting-id="general.settingsFile"]', { timeout: 4000 });
+  await app.page.waitForSelector(inside, { timeout: 4000 });
   assert.equal(await open(), "true");
   await app.press("space");
-  await app.page.waitForSelector('[data-setting-id="general.settingsFile"]', { state: "detached", timeout: 4000 });
+  await app.page.waitForSelector(inside, { state: "detached", timeout: 4000 });
   await app.press("enter");
-  await app.page.waitForSelector('[data-setting-id="general.settingsFile"]', { timeout: 4000 });
+  await app.page.waitForSelector(inside, { timeout: 4000 });
   await app.press("escape");
   await app.until((s) => !has(s, SETTINGS), "Esc closes Settings");
   await app.press("mod+,");
-  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "General", "back on General");
-  await app.page.waitForSelector('[data-setting-id="general.settingsFile"]', { timeout: 4000 });
+  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "Time", "back on Time");
+  await app.page.waitForSelector(inside, { timeout: 4000 });
   assert.equal(await open(), "true", "the fold remembered it was open");
 });
 
@@ -2541,6 +2542,113 @@ test("Settings content keys: → enters the section, ↓/↑ go row to row, ← 
   await app.type("jk");
   assert.equal(await app.eval(() => document.querySelector(".set-keys-search")?.value), "jk");
   assert.equal((await app.state()).settingsSection, "Shortcuts", "the section did not move");
+});
+
+/** The id of the last row ↓ can reach in the open section (a row with a control). */
+const lastRow = (app) =>
+  app.eval(() => {
+    const rows = [...document.querySelectorAll(".set-body .set-row:not(.set-row--empty):not(.set-row--skel), .set-body .set-key-row")].filter((r) => r.getClientRects().length && (r.tagName === "BUTTON" || r.querySelector("button:not(:disabled), input:not(:disabled), textarea, [tabindex='0']")));
+    return rows.at(-1)?.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null;
+  });
+
+/** From the first row, ↓ until the cursor stops moving; returns every row it visited. */
+async function walkDown(app) {
+  // From the section list (WebKit does not focus a clicked button, so put the cursor there).
+  await app.eval(() => document.querySelector(".set-nav-item.is-active")?.focus());
+  await app.press("right");
+  await app.page.waitForFunction(() => !!document.activeElement?.closest(".set-body"), null, { timeout: 4000 });
+  const seen = [await rowOfFocus(app)];
+  for (let i = 0; i < 60; i++) {
+    await app.press("down");
+    const r = await rowOfFocus(app);
+    const at = await app.eval(() => document.activeElement?.outerHTML.slice(0, 120));
+    if (seen.at(-1) === r && seen.lastAt === at) break;
+    seen.lastAt = at;
+    if (seen.at(-1) !== r) seen.push(r);
+  }
+  return seen;
+}
+
+test("Settings content keys: ↓ goes through every row, fields included (Time with its words open, Compose, Accounts with an account open)", { covers: ["settings.contentKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  // Time, with Time words open.
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
+  if ((await app.eval(() => document.querySelector('.set-fold[aria-expanded="false"]') !== null))) await app.click('.set-fold[aria-expanded="false"]');
+  await app.page.waitForSelector('[data-setting-id="time.parts"]', { timeout: 4000 });
+  let seen = await walkDown(app);
+  for (const id of ["time.workHours", "time.try", "time.parts", "time.later", "time.dateOrder", "time.weekend", "time.remindMode", "time.remindAuto"]) assert.ok(seen.includes(id), `Time: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.equal(seen.at(-1), await lastRow(app), "Time: ↓ reached the last row");
+  // Compose: past Undo send to Send and mark done, Snippets and the late-send row.
+  await app.press("mod+2");
+  await app.until((s) => s.settingsSection === "Compose", "Compose");
+  await app.page.waitForSelector('[data-setting-id="compose.undoSend"]', { timeout: 4000 });
+  seen = await walkDown(app);
+  for (const id of ["compose.undoSend", "compose.sendAndMarkDone", "compose.snippets", "compose.lateSends"]) assert.ok(seen.includes(id), `Compose: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.equal(seen.at(-1), await lastRow(app), "Compose: ↓ reached the last row");
+  // Accounts with an account open: past its name fields to the rest of the section.
+  await app.press("mod+1");
+  await app.until((s) => s.settingsSection === "Accounts", "Accounts");
+  if ((await app.eval(() => document.querySelector('.set-acct-btn[aria-expanded="false"]') !== null))) await app.click('.set-acct-btn[aria-expanded="false"]');
+  await app.page.waitForSelector(".set-acct.is-open input", { timeout: 4000 });
+  seen = await walkDown(app);
+  for (const id of ["accounts.add", "accounts.offline", "accounts.domains"]) assert.ok(seen.includes(id), `Accounts: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.ok(seen.some((id) => id?.startsWith("accounts.name:")), "Accounts: ↓ went through an address's name field");
+  assert.equal(seen.at(-1), await lastRow(app), "Accounts: ↓ reached the last row");
+});
+
+test("Settings fields: Esc puts an edited value back (nothing saved); the next Esc leaves the field and keeps the row, so ↓ goes on", { covers: ["settings.contentKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+2");
+  await app.until((s) => s.settingsSection === "Compose", "Compose");
+  const field = '[data-setting-id="compose.undoSend"] input';
+  await app.page.waitForSelector(field, { timeout: 4000 });
+  const before = await app.eval((f) => document.querySelector(f)?.value, field);
+  await app.page.focus(field);
+  await app.press("mod+a");
+  await app.type("7");
+  await app.press("escape");
+  assert.equal(await app.eval((f) => document.querySelector(f)?.value, field), before, "the first Esc put the stored value back");
+  let s = await app.state();
+  assert.ok(only(s, SETTINGS), "Settings still open");
+  assert.equal(await app.eval((f) => document.activeElement === document.querySelector(f), field), true, "still in the field");
+  await app.press("escape");
+  await app.page.waitForFunction(() => document.activeElement?.matches(".set-row"), null, { timeout: 4000 });
+  assert.equal(await rowOfFocus(app), "compose.undoSend", "the cursor stayed on the row");
+  await app.settle(150);
+  assert.equal(await app.eval((f) => document.querySelector(f)?.value, field), before, "nothing was saved");
+  assert.equal(await app.eval(() => document.querySelector('[data-setting-id="compose.undoSend"] .set-tick')), null, "no ✓");
+  await app.press("down");
+  assert.equal(await rowOfFocus(app), "compose.sendAndMarkDone", "↓ goes on from the row");
+  await app.press("escape");
+  await app.until((x) => !has(x, SETTINGS), "Esc off a field closes Settings");
+});
+
+test("Settings: a search result for a row that is not shown lands on the row it sits under", { covers: ["settings.search@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
+  // Remind automatically off: Weekdays only is not on screen.
+  if ((await app.eval(() => document.querySelector('[data-setting-id="time.remindWeekdays"]') !== null))) {
+    await app.click('[data-setting-id="time.remindAuto"] [data-v="off"]');
+    await app.page.waitForSelector('[data-setting-id="time.remindWeekdays"]', { state: "detached", timeout: 4000 });
+  }
+  await app.press("mod+f");
+  await app.type("weekdays only");
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  assert.match(await app.eval(() => document.querySelector(".set-result.is-active")?.textContent ?? ""), /Time\s*›\s*Weekdays only/);
+  await app.press("enter");
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "time.remindAuto", null, { timeout: 4000 });
+  await app.page.waitForSelector('[data-setting-id="time.remindAuto"].is-flash', { timeout: 4000 });
+  // A section is a result of its own; the nav shows no section while the search has text.
+  await app.press("mod+f");
+  await app.type("reading");
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  assert.equal(await app.eval(() => document.querySelector(".set-nav-item.is-active")), null, "no section highlighted while searching");
+  assert.equal((await app.eval(() => document.querySelector(".set-result.is-active")?.textContent ?? "")).trim(), "Reading");
+  await app.press("enter");
+  await app.until((s) => s.settingsSection === "Reading", "↵ on the section result went to Reading");
+  await app.page.waitForFunction(() => document.activeElement?.classList.contains("set-nav-item") && document.activeElement.textContent?.includes("Reading"), null, { timeout: 4000 });
 });
 
 test("Palette 'Settings: Undo send' opens Settings on that row: Compose, the row flashing, its field focused", { covers: ["settings.deepLink@palette"] }, async (app) => {
@@ -2658,7 +2766,7 @@ test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ mo
   const row = ".ai-jobs > li:nth-child(3)"; // Summaries
   const shown = () => app.eval((r) => document.querySelector(`${r} .ai-job-model`)?.textContent ?? null, row);
   // The model list loads with the section (names and prices come from it).
-  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default" && document.querySelector(`${r} .ai-job-pick`)?.getAttribute("data-tip") === "Default: Claude Haiku 4.5", row, { timeout: 4000 });
   await app.click(`${row} .ai-job-pick`);
   await app.until((s) => /^Search .* models for Summaries$/.test(s.focus?.label ?? ""), "cursor in the row's model search");
   await app.type("gemini flash");
@@ -2696,7 +2804,7 @@ test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ mo
   await app.press("up");
   assert.equal(await activeOpt(), "Gemini 2.5 Flash$0.30 in · $2.50 out", "↑ back");
   await app.press("up", "enter");
-  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default" && document.querySelector(`${r} .ai-job-pick`)?.getAttribute("data-tip") === "Default: Claude Haiku 4.5", row, { timeout: 4000 });
   await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
   await app.press("escape");
   s = await app.until((x) => !x.dialogs.length, "Esc then closes Settings");

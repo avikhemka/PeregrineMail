@@ -1,4 +1,4 @@
-// Gmail signature import in Settings → Identities: status line, refresh / confirm view,
+// Gmail signature import in Settings › Compose: status line, refresh / confirm view,
 // signature size warning, the Outlook hint, and the browser mock of the commands.
 import { describe, expect, it } from "vitest";
 import { refreshFromGmail } from "./identityData";
@@ -47,7 +47,7 @@ describe("import status line", () => {
     expect(importStatusLine({ ...base, state: "running" }).text).toBe("Importing from Gmail…");
     const ok = importStatusLine({ ...base, state: "ok", lastImportedAt: NOW / 1000 - 300, updated: 1, created: 2 }, NOW);
     expect(ok).toEqual({ text: "Imported from Gmail 5 min ago · 1 signature saved, 2 aliases added.", bad: false });
-    const msg = "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then Refresh.";
+    const msg = "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then import again.";
     const err = importStatusLine({ ...base, state: "error", error: { code: "gmail-api-disabled", message: msg } }, NOW);
     expect(err).toEqual({ text: msg, bad: true });
     expect(ago(NOW / 1000 - 3 * 86400, NOW)).toBe("3 days ago");

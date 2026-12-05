@@ -61,9 +61,14 @@ export function NewEmailHotkey() {
 export function DefaultMailAppView({ status, busy, error, onMakeDefault }: { status: MailAppStatus | null; busy: boolean; error: string | null; onMakeDefault: () => void }) {
   const state: SaveState | undefined = error ? { kind: "error", reason: error, n: 1 } : undefined;
   return (
-    <Row id="general.defaultMail" state={state} value={status && !status.isDefault && status.current ? `Now ${appName(status.current)}` : undefined}>
+    <Row
+      id="general.defaultMail"
+      state={state}
+      tip={status && !status.isDefault && status.current ? `mailto: links open in ${appName(status.current)} now.` : undefined}
+      value={status && !status.isDefault && status.current ? appName(status.current) : undefined}
+    >
       {status?.isDefault ? (
-        <span className="set-ok">Default</span>
+        <span className="set-ok">Peregrine ✓</span>
       ) : (
         <button type="button" className="set-btn" disabled={!status || !status.canSet || busy} onClick={onMakeDefault} data-tip={status && !status.canSet ? "Only the installed Peregrine.app can be the default." : undefined}>
           Make default

@@ -96,7 +96,7 @@ export function SignaturePicker({
       })}
       {signatures === null && <div className="sig-pop-empty">Loading saved signatures…</div>}
       {signatures !== null && signatures.length === 0 && (
-        <div className="sig-pop-empty">No saved signatures yet. Add them in Settings → Identities.</div>
+        <div className="sig-pop-empty">No saved signatures yet. Add them in Settings › Compose.</div>
       )}
       <div className="sig-pop-foot">
         <kbd>↑</kbd>

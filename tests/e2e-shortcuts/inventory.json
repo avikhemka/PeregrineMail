@@ -50,9 +50,9 @@
     "triage": {
       "commands": 16,
       "localKeys": 5,
-      "works": 68,
+      "works": 69,
       "inert": 147,
-      "cells": 215
+      "cells": 216
     },
     "compose": {
       "commands": 12,
@@ -78,7 +78,7 @@
     "total": {
       "commands": 82,
       "localKeys": 69,
-      "cells": 710
+      "cells": 711
     }
   },
   "commands": [
@@ -1616,7 +1616,7 @@
         "composer": "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
         "palette": "with a composer open, 'Change signature…' in the palette opens the same picker"
       },
-      "notes": "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings → Identities."
+      "notes": "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings › Compose."
     },
     {
       "id": "composer.discard",
@@ -3462,7 +3462,7 @@
         "up",
         "left"
       ],
-      "effect": "→ or ↵ in the section list goes to the first setting; ↓ / ↑ go from setting to setting (not inside a field or an open list); ← goes back to the section list; J / K typed in a field stay in the field",
+      "effect": "→ or ↵ in the section list goes to the first setting; ↓ / ↑ go from setting to setting, from a one-line field too (leaving it commits it; not from a text area or an open list); ← goes back to the section list (in a field it moves the caret); Esc in an edited field puts its value back, Esc again leaves the field and keeps the row; J / K typed in a field stay in the field",
       "source": "src/features/settings/SettingsPanel.tsx",
       "works": [
         "settings"
@@ -3496,7 +3496,7 @@
         "space",
         "enter"
       ],
-      "effect": "Space / ↵ on a fold (Advanced, Time words, Exceptions…) opens and closes it; it stays as left the next time Settings opens",
+      "effect": "Space / ↵ on a fold (Time words, Exceptions, Per job…) opens and closes it; it stays as left the next time Settings opens",
       "source": "src/features/settings/ui.tsx",
       "works": [
         "settings"
@@ -3698,7 +3698,7 @@
         "mod+enter",
         "j"
       ],
-      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row",
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row. In Settings, the ↵ that chose ⋯ › Remove… never also confirms it",
       "source": "src/app/keyboard.ts",
       "works": [
         "list",
@@ -3707,7 +3707,8 @@
         "snoozed",
         "palette",
         "move-picker",
-        "composer"
+        "composer",
+        "settings"
       ],
       "inert": []
     },

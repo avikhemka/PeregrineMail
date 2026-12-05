@@ -63,6 +63,9 @@ export interface SettingRow {
   keys?: SettingKey[];
   /** Also offer "Settings: <label>" in the palette. */
   palette?: boolean;
+  /** Shown only while this row is on screen ("Weekdays only" under Remind automatically): a
+   *  jump that cannot find this row lands there instead. */
+  parent?: string;
 }
 
 export interface SettingsGroup {
@@ -79,6 +82,8 @@ export interface SettingsGroup {
   bare?: boolean;
   /** A control for the section's header line (Reset all…, Show after updates). */
   action?: (ctx: SettingsCtx) => ReactNode;
+  /** Where a jump to one of its rows lands while `when` hides the group. */
+  fallback?: string;
 }
 
 const groups = new Map<string, SettingsGroup>();
@@ -120,6 +125,15 @@ export function rowDef(id: string): IndexedRow | undefined {
   return undefined;
 }
 
+/** Where a jump lands when `id` is not on screen: its parent row, else its group's fallback. */
+export function fallbackRow(id: string): string | undefined {
+  const def = rowDef(id);
+  if (!def) return undefined;
+  if (def.parent) return def.parent;
+  const fb = groups.get(def.group)?.fallback;
+  return fb && fb !== id ? fb : undefined;
+}
+
 /** Rows inside one fold (for its "changed" dot). */
 export function rowsInFold(fold: string): IndexedRow[] {
   return allRows().filter((r) => r.fold === fold);
@@ -146,6 +160,8 @@ export interface SearchExtra {
   section: SectionId;
   label: string;
   keywords?: string[];
+  /** Ranks ahead of rows of the same strength (a section, "Time"). */
+  first?: boolean;
 }
 
 const rank = (q: string, label: string, keywords: string[], tip: string): number => {
@@ -168,13 +184,21 @@ export function searchSettings(query: string, rows: IndexedRow[] = allRows(), ex
   });
   extra.forEach((e, i) => {
     const r = rank(q, e.label, e.keywords ?? [], "");
-    // Commands rank behind settings of the same strength.
-    if (r >= 0 && r < 3) hits.push({ h: { id: e.id, section: e.section, label: e.label }, r: r + 0.5, i: rows.length + i });
+    // Sections rank ahead of settings of the same strength, commands behind them.
+    if (r >= 0 && r < 3) hits.push({ h: { id: e.id, section: e.section, label: e.label }, r: e.first ? r - 0.5 : r + 0.5, i: rows.length + i });
   });
   return hits
     .sort((a, b) => a.r - b.r || a.i - b.i)
     .slice(0, max)
     .map((x) => x.h);
+}
+
+/** Search entries besides the rows: one per section ("Time" jumps to Time), then every command for
+ *  Settings › Shortcuts, except the ones that only open Settings (a section result covers those). */
+export function settingsSearchExtras(defs: { id: string; title: string }[]): SearchExtra[] {
+  const sections = SECTIONS.map((s) => ({ id: `section:${s.id}`, section: s.id, label: s.title, first: true }));
+  const cmds = defs.filter((d) => !d.id.startsWith("settings.") && d.id !== "ai.settings").map((d) => ({ id: `shortcuts.cmd:${d.id}`, section: "shortcuts" as SectionId, label: d.title, keywords: [d.id] }));
+  return [...sections, ...cmds];
 }
 
 /** Tests only. */

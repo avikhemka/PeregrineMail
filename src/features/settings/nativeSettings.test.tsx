@@ -57,11 +57,13 @@ describe("global New Email shortcut", () => {
 describe("default mail app", () => {
   it("offers Make default only when Peregrine is not the default", () => {
     const other = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: false, current: "com.apple.mail", canSet: true }} busy={false} error={null} onMakeDefault={() => {}} />);
-    expect(other).toContain("Now Mail");
+    expect(other).toContain(">Mail<");
+    expect(other).not.toContain("Now Mail");
+    expect(other).toContain("mailto: links open in Mail now.");
     expect(other).toMatch(/<button[^>]*>Make default<\/button>/);
     expect(other).not.toMatch(/disabled/);
     const mine = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: true, current: "com.peregrine.app", canSet: true }} busy={false} error={null} onMakeDefault={() => {}} />);
-    expect(mine).toContain(">Default<");
+    expect(mine).toContain(">Peregrine ✓<");
     expect(mine).not.toContain("Make default");
     // A dev build (not the installed bundle) cannot be the default.
     const dev = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: false, current: null, canSet: false }} busy={false} error={null} onMakeDefault={() => {}} />);

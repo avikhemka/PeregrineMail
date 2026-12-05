@@ -35,8 +35,8 @@ registerSettingsGroup({
   rows: [
     { id: "reading.markRead", label: "Mark as read when opened", tip: "U marks a conversation unread again.", keywords: ["unread"], keys: ["reading.markReadOnOpen"] },
     { id: "reading.images", label: "Load remote images", tip: "Remote images can tell senders when and where you opened their mail.", keywords: ["tracking", "pixels", "privacy", "pictures"], keys: ["reading.remoteImages"], palette: true },
-    { id: "reading.imagesOrg", label: "From your domains", tip: "Mail from your domains; a forged sender in them could still load images.", keywords: ["organisation", "organization", "images"], keys: ["reading.trustOrganization"] },
-    { id: "reading.imagesFrequent", label: "From people you email often", tip: "People you’ve sent at least this many messages to.", keywords: ["images", "frequent"], keys: ["reading.trustFrequent", "reading.trustFrequentMin"] },
+    { id: "reading.imagesOrg", label: "From your domains", tip: "Mail from your domains; a forged sender in them could still load images.", keywords: ["organisation", "organization", "images"], keys: ["reading.trustOrganization"], parent: "reading.images" },
+    { id: "reading.imagesFrequent", label: "From people you email often", tip: "People you’ve sent at least this many messages to.", keywords: ["images", "frequent"], keys: ["reading.trustFrequent", "reading.trustFrequentMin"], parent: "reading.images" },
     { id: "reading.imagesAllow", label: "Always load from", tip: "Addresses whose images always load.", keywords: ["images", "allow", "trusted senders"], fold: "reading.exceptions", keys: ["reading.imageAllowSenders"] },
     { id: "reading.imagesBlock", label: "Never load from", tip: "Addresses whose images never load, whatever the rules above.", keywords: ["images", "block"], fold: "reading.exceptions", keys: ["reading.imageBlockSenders"] },
   ],

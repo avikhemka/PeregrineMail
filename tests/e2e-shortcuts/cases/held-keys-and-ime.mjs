@@ -282,6 +282,31 @@ test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the nex
   await app.until((x) => x.toasts.some((t) => /Sending now/.test(t)), "a later ⌘↵ sends now");
 });
 
+test("Settings: ↵ held on an account's ⋯ › Remove… opens the confirm and confirms nothing; Esc cancels and the cursor is back on the account", { covers: ["heldKey.once@settings"] }, async (app) => {
+  await app.press("mod+,");
+  await app.until((s) => s.dialogs.includes("Settings") && s.settingsSection === "Accounts", "Settings on Accounts");
+  await app.page.waitForSelector(".set-acct .set-more", { timeout: 4000 });
+  // An account under its confirm is drawn as the confirm row.
+  const accounts = () => app.eval(() => document.querySelectorAll('[data-setting-id="accounts.list"] > .set-acct, [data-setting-id="accounts.list"] > .set-confirm').length);
+  const n = await accounts();
+  await app.eval(() => document.querySelector(".set-acct .set-more")?.focus());
+  await app.press("enter");
+  await app.page.waitForSelector(".set-pop--menu", { timeout: 4000 });
+  for (let i = 0; i < 4 && !(await app.eval(() => document.activeElement?.textContent === "Remove…")); i++) await app.press("down");
+  assert.equal(await app.eval(() => document.activeElement?.textContent), "Remove…");
+  await hold(app, "Enter", 8, 40);
+  await app.page.waitForSelector(".set-confirm", { timeout: 4000 });
+  await app.settle(300);
+  assert.equal(await app.eval(() => document.querySelector(".set-confirm") !== null), true, "the confirm is still up");
+  assert.equal(await app.eval(() => document.activeElement?.textContent), "Remove", "the cursor on Remove, unpressed");
+  assert.equal(await accounts(), n, "no account was removed");
+  await app.press("escape");
+  await app.page.waitForSelector(".set-confirm", { state: "detached", timeout: 4000 });
+  await app.page.waitForFunction(() => !!document.activeElement?.closest(".set-acct"), null, { timeout: 4000 });
+  assert.equal(await accounts(), n, "still every account");
+  assert.ok((await app.state()).dialogs.includes("Settings"), "Esc cancelled the confirm, not Settings");
+});
+
 test("Shortcut sheet: ⌫ held with focus off the filter keeps erasing it (letters too)", { covers: ["sheet.keys@sheet"] }, async (app) => {
   await app.press("?");
   await app.until((s) => has(s, "Keyboard shortcuts"), "sheet");

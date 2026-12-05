@@ -1,5 +1,5 @@
 // Gmail signature import (src-tauri/src/gmailsig): types and pure helpers for
-// Settings → Identities. The import itself runs in the core, in the background.
+// Settings › Compose. The import itself runs in the core, in the background.
 
 /** `signatures_import_status` / `signatures:import` payload, one per Google account. */
 export interface SignatureImportStatus {

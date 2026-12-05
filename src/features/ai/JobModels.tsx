@@ -125,7 +125,9 @@ function JobModelRow({
   const btn = useRef<HTMLButtonElement>(null);
   const defaultName = defaultModel ? modelTitle(defaultInfo, defaultModel) : "none chosen";
   const useDefault = !row.chosen || row.stale;
-  const shownName = useDefault ? `Default (${defaultName})` : modelTitle(row.model, row.chosen);
+  // A job on the default model just says so (its name and price are on the Model row above);
+  // only overridden jobs show a model and price, so they stand out.
+  const shownName = useDefault ? "Default" : modelTitle(row.model, row.chosen);
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) btn.current?.focus();
@@ -145,14 +147,14 @@ function JobModelRow({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${row.label}: ${shownName}`}
-        data-tip={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
+        data-tip={useDefault ? `Default: ${defaultName}` : row.chosen ?? undefined}
         // While the list is open the button's mousedown would blur (and close) it and the
         // click reopen it: keep focus in the list so the click closes it instead.
         onMouseDown={(e) => open && e.preventDefault()}
         onClick={() => (open ? close(true) : setOpen(true))}
       >
         <span className="ai-job-model">{shownName}</span>
-        {row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
+        {!useDefault && row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
         <span className="set-select-chev" aria-hidden="true" />
       </button>
       </span>

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiModel, type AiProvider } from "../../../lib/api";
 import { isImeKey } from "../../../lib/keys";
 import { registerSettingsGroup } from "../../settings/registry";
-import { Fold } from "../../settings/ui";
+import { Fold, useSaver, type Saver } from "../../settings/ui";
 import { describeAiError } from "../errors";
 import { JobModels } from "../JobModels";
 import { filterModels, formatContext, isFree, priceLabel, provider as idPrefix, PROVIDER_INFO, providerStatus } from "../settingsForm";
@@ -18,6 +18,7 @@ registerSettingsGroup({
   section: "ai",
   order: 20,
   when: (c) => c.ai.configured,
+  fallback: "ai.key",
   rows: [
     { id: "ai.model", label: "Model", tip: "Used for every AI job unless one is set under Per job.", keywords: ["default model", "llm"], fold: "ai.model", keys: ["ai.defaultModel", "ai.anthropic.defaultModel"], palette: true },
     { id: "ai.jobs", label: "Per job", tip: "Use a different model for one job.", keywords: ["model for each job", "summaries model", "draft model"], fold: "ai.jobs", keys: ["ai.models", "ai.anthropic.models"] },
@@ -66,6 +67,7 @@ function ModelRows() {
   const current = providerStatus(status, provider).defaultModel;
   const cur = list.models?.find((m) => m.id === current);
   const jobsSet = Object.values(status?.providers?.[provider]?.jobModels ?? {}).filter(Boolean).length;
+  const saver = useSaver();
   return (
     <>
       <Fold
@@ -73,6 +75,7 @@ function ModelRows() {
         rowId="ai.model"
         label="Model"
         changed={false}
+        state={saver.state}
         count={
           current ? (
             <span className="ai-model-sum" data-tip={current}>
@@ -89,7 +92,7 @@ function ModelRows() {
           )
         }
       >
-        {() => <ModelPicker provider={provider} current={current} list={list} />}
+        {() => <ModelPicker provider={provider} current={current} list={list} saver={saver} />}
       </Fold>
       <Fold id="ai.jobs" rowId="ai.jobs" label="Per job" count={jobsSet ? `${jobsSet} set` : undefined}>
         {() => <JobModels provider={provider} status={status} models={list.models} />}
@@ -98,7 +101,7 @@ function ModelRows() {
   );
 }
 
-function ModelPicker({ provider, current, list }: { provider: AiProvider; current: string | null; list: ModelList }) {
+function ModelPicker({ provider, current, list, saver }: { provider: AiProvider; current: string | null; list: ModelList; saver: Saver }) {
   const info = PROVIDER_INFO[provider];
   const { models, error, refreshing, load } = list;
   const [q, setQ] = useState("");
@@ -114,8 +117,10 @@ function ModelPicker({ provider, current, list }: { provider: AiProvider; curren
   const choose = async (m: AiModel) => {
     setSaving(m.id);
     try {
-      await api.aiSettingsSet({ defaultModel: m.id, modelProvider: provider });
-      await refreshAiStatus();
+      await saver.run(async () => {
+        await api.aiSettingsSet({ defaultModel: m.id, modelProvider: provider });
+        await refreshAiStatus();
+      });
     } finally {
       setSaving(null);
     }
@@ -139,9 +144,11 @@ function ModelPicker({ provider, current, list }: { provider: AiProvider; curren
             if (isImeKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
+              e.stopPropagation();
               setActive((a) => Math.min(shown.length - 1, a + 1));
             } else if (e.key === "ArrowUp") {
               e.preventDefault();
+              e.stopPropagation();
               setActive((a) => Math.max(0, a - 1));
             } else if (e.key === "Enter" && shown[active]) {
               e.preventDefault();

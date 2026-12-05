@@ -34,11 +34,18 @@ registerSettingsGroup({
   rows: [
     { id: "time.remindMode", label: "New reminders", tip: "Whether a reminder fires only when nobody has replied.", keywords: ["reminder", "follow up", "if no reply"], keys: ["remind.defaultMode"], palette: true },
     { id: "time.remindAuto", label: "Remind automatically", tip: "Adds a reminder to every message you send outside your domains.", keywords: ["default reminder", "follow up"], keys: ["remind.auto"] },
-    { id: "time.remindDays", label: "Wait", tip: "How long an automatic reminder waits after the send.", keywords: ["days", "reminder"], keys: ["remind.autoDays"] },
-    { id: "time.remindWeekdays", label: "Weekdays only", tip: "Reminders skip weekends.", keywords: ["weekend", "reminder"], keys: ["remind.weekdaysOnly"] },
+    { id: "time.remindDays", label: "Wait", tip: "How long an automatic reminder waits after the send.", keywords: ["days", "reminder"], keys: ["remind.autoDays"], parent: "time.remindAuto" },
+    { id: "time.remindWeekdays", label: "Weekdays only", tip: "Reminders skip weekends.", keywords: ["weekend", "reminder"], keys: ["remind.weekdaysOnly"], parent: "time.remindAuto" },
   ],
   render: () => <Reminders />,
 });
+
+const PARTS = [
+  ["when.morning", "Morning"],
+  ["when.afternoon", "Afternoon"],
+  ["when.evening", "Evening"],
+  ["when.night", "Night"],
+] as const;
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -100,26 +107,32 @@ function TimeWords() {
       <Row id="time.try" value={preview ? <output className="set-when-out">{preview}</output> : undefined}>
         <input className="set-field set-field--text" placeholder="tomorrow 9am" aria-label="Try a time" spellCheck={false} value={sample} onChange={(e) => setSample(e.target.value)} />
       </Row>
+      <div className="set-row set-row--cols" aria-hidden="true">
+        <div className="set-row-line">
+          <span />
+          <span className="set-row-ctl">
+            {PARTS.map(([k, l]) => (
+              <span key={k} className="set-col-h is-time">
+                {l}
+              </span>
+            ))}
+          </span>
+        </div>
+      </div>
       <Row id="time.parts" state={parts.state}>
         <span className="set-inline">
-          {(
-            [
-              ["when.morning", "Morning"],
-              ["when.afternoon", "Afternoon"],
-              ["when.evening", "Evening"],
-              ["when.night", "Night"],
-            ] as const
-          ).map(([k, l]) => (
-            <TimeField key={k} label={l} value={values[k]} onCommit={(v) => void parts.write(k, v)} />
+          {PARTS.map(([k, l]) => (
+            <TimeField key={k} label={l} tip={l} value={values[k]} onCommit={(v) => void parts.write(k, v)} />
           ))}
         </span>
       </Row>
       <Row id="time.later" state={later.state}>
         <span className="set-inline">
-          <NumberField label="Later adds hours" value={values["when.laterHours"]} unit="h" onCommit={(n) => void later.write("when.laterHours", n)} />
-          <NumberField label="Later rounds to minutes" value={values["when.laterStepMinutes"]} unit="min" onCommit={(n) => void later.write("when.laterStepMinutes", n)} />
-          until
-          <TimeField label="Later until" value={values["when.laterLimit"]} onCommit={(v) => void later.write("when.laterLimit", v)} />
+          <NumberField label="Later adds hours" tip="Hours added" value={values["when.laterHours"]} unit="h" onCommit={(n) => void later.write("when.laterHours", n)} />
+          <span className="set-words">round to</span>
+          <NumberField label="Later rounds to minutes" tip="Round to the nearest" value={values["when.laterStepMinutes"]} unit="min" onCommit={(n) => void later.write("when.laterStepMinutes", n)} />
+          <span className="set-words">until</span>
+          <TimeField label="Later until" tip="Never later than" value={values["when.laterLimit"]} onCommit={(v) => void later.write("when.laterLimit", v)} />
         </span>
       </Row>
       <Row id="time.dateOrder" state={order.state}>

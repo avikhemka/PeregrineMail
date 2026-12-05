@@ -403,6 +403,14 @@ export function Select<V extends string | number | null>({
   );
 }
 
+/** A key in a draft field: ↵ commits (by leaving the field); Esc with an edit puts the stored value
+ *  back (and goes no further); Esc with nothing edited is the panel's (leave the field, close). */
+export function draftKey(key: string, text: string, value: string): "commit" | "revert" | null {
+  if (key === "Enter") return "commit";
+  if (key === "Escape" && text !== value) return "revert";
+  return null;
+}
+
 /** Commit on blur or ↵; Esc (in the field) puts the stored value back first. */
 function useDraft(value: string, commit: (s: string) => void) {
   const [text, setText] = useState(value);
@@ -413,27 +421,34 @@ function useDraft(value: string, commit: (s: string) => void) {
     onBlur: () => text !== value && commit(text),
     onKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => {
       if (isImeKey(e.nativeEvent)) return;
-      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+      const step = draftKey(e.key, text, value);
+      if (step === "commit") (e.target as HTMLInputElement).blur();
+      else if (step === "revert") {
+        e.preventDefault();
+        e.stopPropagation();
+        setText(value);
+      }
     },
   };
 }
 
-export function NumberField({ value, onCommit, label, unit, min, max }: { value: number; onCommit: (n: number) => void; label: string; unit?: string; min?: number; max?: number }) {
+export function NumberField({ value, onCommit, label, unit, min, max, tip }: { value: number; onCommit: (n: number) => void; label: string; unit?: string; min?: number; max?: number; tip?: string }) {
   const d = useDraft(String(value), (s) => {
     const n = Number(s.replace(/[,\s]/g, ""));
     onCommit(Number.isFinite(n) && s.trim() !== "" ? n : NaN);
   });
+  const range = min !== undefined && max !== undefined ? `${min.toLocaleString("en-US")}–${max.toLocaleString("en-US")}` : undefined;
   return (
-    <span className="set-num">
-      <input className="set-field set-field--num" inputMode="numeric" aria-label={label} data-tip={min !== undefined && max !== undefined ? `${min.toLocaleString("en-US")}–${max.toLocaleString("en-US")}` : undefined} {...d} />
+    <span className={`set-num${unit ? " has-unit" : ""}`}>
+      <input className="set-field set-field--num" inputMode="numeric" aria-label={label} data-tip={tip && range ? `${tip} (${range})` : (tip ?? range)} {...d} />
       {unit && <span className="set-unit">{unit}</span>}
     </span>
   );
 }
 
-export function TimeField({ value, onCommit, label }: { value: string; onCommit: (v: string) => void; label: string }) {
+export function TimeField({ value, onCommit, label, tip }: { value: string; onCommit: (v: string) => void; label: string; tip?: string }) {
   const d = useDraft(value, (s) => onCommit(normalizeClock(s) ?? s));
-  return <input className="set-field set-field--time" inputMode="numeric" aria-label={label} spellCheck={false} {...d} />;
+  return <input className="set-field set-field--time" inputMode="numeric" aria-label={label} data-tip={tip} spellCheck={false} {...d} />;
 }
 
 export function TextField({ value, onCommit, label, placeholder }: { value: string; onCommit: (v: string) => void; label: string; placeholder?: string }) {
@@ -548,7 +563,7 @@ export function ChipList({
 
 /** A row that expands rows in place. Children mount only while open. The 5 px dot on a closed
  *  fold: something inside differs from its default (from the registry rows' `keys`, unless given). */
-export function Fold({ id, rowId, label, tip, count, changed, children }: { id: string; rowId?: string; label: ReactNode; tip?: string; count?: ReactNode; changed?: boolean; children: () => ReactNode }) {
+export function Fold({ id, rowId, label, tip, count, changed, nested, state, children }: { id: string; rowId?: string; label: ReactNode; tip?: string; count?: ReactNode; changed?: boolean; nested?: boolean; state?: SaveState; children: () => ReactNode }) {
   const [open, setOpen] = useFoldOpen(id);
   const { values } = useSettings();
   const keys = useMemo(() => rowsInFold(id).flatMap((r) => r.keys ?? []), [id]);
@@ -557,7 +572,7 @@ export function Fold({ id, rowId, label, tip, count, changed, children }: { id: 
   const tipText = tip ?? def?.tip;
   return (
     <div className={`set-fold-wrap${open ? " is-open" : ""}`}>
-      <button type="button" className="set-row set-fold" aria-expanded={open} data-setting-id={rowId} onClick={() => setOpen(!open)}>
+      <button type="button" className={`set-row set-fold${nested ? " is-nested" : ""}`} aria-expanded={open} data-setting-id={rowId} onClick={() => setOpen(!open)}>
         <span className="set-row-line">
           <span className="set-row-label" data-tip={tipText}>
             <span className="set-row-text">{label}</span>
@@ -565,11 +580,17 @@ export function Fold({ id, rowId, label, tip, count, changed, children }: { id: 
           </span>
           {count !== undefined && count !== null && <span className="set-row-value">{count}</span>}
           <span className="set-row-ctl">
+            <Feedback state={state} />
             {dirty && !open && <span className="set-fold-dot" data-tip="Changed inside" aria-label="Changed inside" />}
             <span className="set-fold-chev" aria-hidden="true" />
           </span>
         </span>
       </button>
+      {state?.kind === "error" && (
+        <div className="set-row-err set-fold-err" role="alert">
+          {state.reason}
+        </div>
+      )}
       {open && <div className="set-fold-body">{children()}</div>}
     </div>
   );
@@ -582,8 +603,10 @@ export interface MenuItem {
   disabled?: boolean;
 }
 
-/** ⋯ row actions: shown on row hover or focus (always when `warn`). ↓/↑ move, ↵ runs, Esc closes. */
-export function RowMenu({ items, label, warn }: { items: MenuItem[]; label: string; warn?: boolean }) {
+/** ⋯ row actions: shown on row hover or focus (always when `warn` or `shown`). ↓/↑ move, ↵ runs,
+ *  Esc closes. With no items it draws nothing, or an empty 24 px slot with `keepSlot` (a list where
+ *  some sibling has a ⋯, so every control ends on the same line). */
+export function RowMenu({ items, label, warn, shown, keepSlot }: { items: MenuItem[]; label: string; warn?: boolean; shown?: boolean; keepSlot?: boolean }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -594,9 +617,9 @@ export function RowMenu({ items, label, warn }: { items: MenuItem[]; label: stri
   useEffect(() => {
     if (open) pop.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [open]);
-  if (!items.length) return null;
+  if (!items.length) return keepSlot ? <span className="set-more-wrap set-more-slot" aria-hidden="true" /> : null;
   return (
-    <span className={`set-more-wrap${warn ? " is-warn" : ""}${open ? " is-open" : ""}`}>
+    <span className={`set-more-wrap${warn || shown ? " is-warn" : ""}${open ? " is-open" : ""}`}>
       <button
         ref={btn}
         type="button"
@@ -653,10 +676,40 @@ export function RowMenu({ items, label, warn }: { items: MenuItem[]; label: stri
   );
 }
 
-/** An inline confirm in place of a row: one sentence, Cancel, and the danger action. Esc cancels. */
+/** After a confirm (or anything focused) unmounts: focus whatever took its place in the same parent
+ *  (the row that came back, or the next row when it was deleted), else the active section. */
+export function restoreFocusAt(parent: Element | null, index: number): void {
+  requestAnimationFrame(() => {
+    const a = document.activeElement;
+    if (a && a !== document.body && a.isConnected) return;
+    const kids = parent?.isConnected ? [...parent.children] : [];
+    for (const el of [kids[index], kids[index + 1], kids[index - 1]]) {
+      const f = el?.matches("button:not(:disabled)") ? (el as HTMLElement) : el?.querySelector<HTMLElement>(".set-row-label .set-row-btn:not(:disabled), .set-more, button:not(:disabled), input:not(:disabled)");
+      if (f) {
+        f.focus({ preventScroll: true });
+        return;
+      }
+    }
+    document.querySelector<HTMLElement>(".set-nav-item.is-active")?.focus({ preventScroll: true });
+  });
+}
+
+/** Stable (module-level), so React calls it only on mount and unmount: remember where the confirm
+ *  sat, and on unmount put the cursor on what took its place. */
+const confirmRef = (el: HTMLDivElement | null) => {
+  if (!el) return;
+  const parent = el.parentElement;
+  const index = parent ? [...parent.children].indexOf(el) : -1;
+  return () => restoreFocusAt(parent, index);
+};
+
+/** An inline confirm in place of a row: one sentence, Cancel, and the danger action. Esc cancels.
+ *  A held ↵ (the one that chose "Remove…") never confirms: only a fresh press does. Focus goes back
+ *  to the row that replaces it. */
 export function Confirm({ text, action, onConfirm, onCancel, busy }: { text: ReactNode; action: string; onConfirm: () => void; onCancel: () => void; busy?: boolean }) {
   return (
     <div
+      ref={confirmRef}
       className="set-row set-confirm"
       role="alertdialog"
       aria-label={typeof text === "string" ? text : action}
@@ -674,7 +727,7 @@ export function Confirm({ text, action, onConfirm, onCancel, busy }: { text: Rea
           <button type="button" className="set-btn set-btn--quiet" onClick={onCancel}>
             Cancel
           </button>
-          <button type="button" className="set-btn set-btn--danger" autoFocus disabled={busy} onClick={onConfirm}>
+          <button type="button" className="set-btn set-btn--danger" autoFocus disabled={busy} onClick={onConfirm} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.repeat && e.preventDefault()}>
             {action}
           </button>
         </span>

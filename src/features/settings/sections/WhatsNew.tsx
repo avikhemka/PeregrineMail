@@ -30,6 +30,11 @@ function ShowAfterUpdates() {
           <Switch label="Show what’s new after updates" checked={s.value} onChange={(v) => void s.set(v)} />
         </span>
       </span>
+      {s.state.kind === "error" && (
+        <span className="set-row-err" role="alert">
+          {s.state.reason}
+        </span>
+      )}
     </span>
   );
 }

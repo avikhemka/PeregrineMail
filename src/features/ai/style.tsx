@@ -266,7 +266,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
             Revert
           </button>
         )}
-        <button className="set-btn set-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} data-tip="Save these notes" data-keys="mod+enter">
+        <button className="set-btn" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} data-tip="Save these notes" data-keys="mod+enter">
           {phase === "saving" ? "Saving…" : "Save"}
         </button>
       </div>
