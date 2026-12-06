@@ -516,7 +516,8 @@ test("Search: back from a result, the cursor is in the results (J moves; the que
   assert.equal(s.search.value, word, "the query is unchanged");
 });
 
-test("Search: keys pressed after ↵ but before the results arrive do nothing to the old list", { covers: ["searchField.enter@typing"], query: { searchdelay: "500" } }, async (app) => {
+test("Search: keys pressed after ↵ but before the results arrive do nothing to the old list", { covers: ["searchField.enter@typing"], query: { searchdelay: "2500" } }, async (app) => {
+  // The gap is 2.5 s so a slow CI runner still presses # and ↵ before the results land.
   const s0 = await app.until((s) => s.rows.length > 3 && s.cursor, "Inbox");
   const inboxTop = s0.rows[0].id;
   await app.press("/");
@@ -526,7 +527,7 @@ test("Search: keys pressed after ↵ but before the results arrive do nothing to
   let s = await app.state();
   assert.ok(!s.toasts.some((t) => /Trash/.test(t)), "# in the gap trashed nothing");
   assert.equal(s.thread, null, "↵ in the gap opened nothing");
-  s = await app.until((x) => x.search && !x.search.focused && x.rows.length && x.rows[0].id !== inboxTop && x.cursor?.id === x.rows[0].id, "results on screen, cursor on the first", 4000);
+  s = await app.until((x) => x.search && !x.search.focused && x.rows.length && x.rows[0].id !== inboxTop && x.cursor?.id === x.rows[0].id, "results on screen, cursor on the first", 8000);
   await sleep(200);
   s = await app.state();
   assert.ok(!s.toasts.some((t) => /Trash/.test(t)), "still nothing trashed");

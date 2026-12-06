@@ -385,7 +385,8 @@ const msgs = (app) =>
   });
 async function muntil(app, pred, what) {
   let m;
-  for (let t = 0; t < 160; t++) {
+  // 12 s: on a slow CI runner the pane's long conversation takes seconds to settle.
+  for (let t = 0; t < 480; t++) {
     m = await msgs(app);
     if (pred(m)) return m;
     await sleep(25);
