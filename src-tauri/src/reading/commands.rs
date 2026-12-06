@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use super::Reading;
+use super::{OpenResult, PreviewSource, Reading, SavedFiles};
 use crate::types::{CmdError, CmdResult, ImageTrustInfo, MutedThread, Snippet, Unsubscribe};
 
 type R<'a> = State<'a, Arc<Reading>>;
@@ -46,9 +46,11 @@ pub async fn file_ensure(reading: R<'_>, file_id: String) -> CmdResult<String> {
     Ok(p.display().to_string())
 }
 
+/// Open in its app (a quarantined read-only copy). A program answers `needsConfirm` until the
+/// owner confirms (`confirmed`), and nothing opens.
 #[tauri::command]
-pub async fn file_open(reading: R<'_>, file_id: String) -> CmdResult<()> {
-    reading.open(&file_id).await.map_err(|e| CmdError::new("file", e.to_string()))
+pub async fn file_open(reading: R<'_>, file_id: String, confirmed: Option<bool>) -> CmdResult<OpenResult> {
+    reading.open(&file_id, confirmed.unwrap_or(false)).await.map_err(|e| CmdError::new("file", e.to_string()))
 }
 
 /// Save a copy; without `path` the system Save dialog asks. None = cancelled.
@@ -57,10 +59,65 @@ pub async fn file_save(reading: R<'_>, file_id: String, path: Option<String>) ->
     reading.save(&file_id, path).await.map_err(|e| CmdError::new("file", e.to_string()))
 }
 
-/// Quick Look (toggle). True when a preview is showing.
+/// ⌘S / ⇧⌘S: save the files into the save folder (Settings → General), never overwriting.
 #[tauri::command]
-pub async fn file_quicklook(reading: R<'_>, file_id: String) -> CmdResult<bool> {
-    reading.quicklook(&file_id).await.map_err(|e| CmdError::new("file", e.to_string()))
+pub async fn file_save_to(reading: R<'_>, file_ids: Vec<String>) -> CmdResult<SavedFiles> {
+    reading.save_to_folder(&file_ids).await.map_err(|e| CmdError::new("file", e.to_string()))
+}
+
+/// "Show in Finder" for a file saved by `file_save_to`.
+#[tauri::command]
+pub async fn file_reveal(reading: R<'_>, path: String) -> CmdResult<()> {
+    reading.reveal(&path).map_err(|e| CmdError::new("file", e.to_string()))
+}
+
+/// One item of a Quick Look set: a stored attachment, or a draft's attachment.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PreviewItem {
+    File { id: String },
+    #[serde(rename_all = "camelCase")]
+    Draft { draft_id: String, attachment_id: String },
+}
+
+/// Quick Look over `items`, opened at `index` (toggle: the item showing closes it). The
+/// webview never passes a path. True when a preview is showing.
+#[tauri::command]
+pub async fn file_preview(
+    reading: R<'_>,
+    compose: State<'_, Arc<crate::compose::Compose>>,
+    items: Vec<PreviewItem>,
+    index: usize,
+    token: String,
+) -> CmdResult<bool> {
+    let mut drafts: std::collections::HashMap<String, crate::types::DraftState> = Default::default();
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        match it {
+            PreviewItem::File { id } => out.push(PreviewSource::File { id }),
+            PreviewItem::Draft { draft_id, attachment_id } => {
+                if !drafts.contains_key(&draft_id) {
+                    let d = compose.draft_get(&draft_id).map_err(CmdError::from)?;
+                    drafts.insert(draft_id.clone(), d);
+                }
+                let path = drafts[&draft_id]
+                    .attachments
+                    .iter()
+                    .find(|a| a.id == attachment_id)
+                    .and_then(|a| a.path.clone())
+                    .ok_or_else(|| CmdError::new("file", "that attachment isn't ready yet"))?;
+                out.push(PreviewSource::Path { key: format!("{draft_id}/{attachment_id}"), path });
+            }
+        }
+    }
+    reading.preview(out, index, token).await.map_err(|e| CmdError::new("file", e.to_string()))
+}
+
+/// Close Quick Look (and drop a preview still waiting on a download).
+#[tauri::command]
+pub async fn file_preview_close(reading: R<'_>) -> CmdResult<()> {
+    reading.preview_close();
+    Ok(())
 }
 
 /// Inline `cid:` image as a `data:` URL.

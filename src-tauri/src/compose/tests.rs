@@ -47,6 +47,8 @@ struct FakeEngine {
     not_ready: Mutex<HashSet<String>>,
     queued: Mutex<Vec<Value>>,
     fail: AtomicBool,
+    /// `need-bodies` asks (message ids).
+    bodies: Mutex<Vec<String>>,
 }
 
 impl EngineQueue for FakeEngine {
@@ -63,6 +65,9 @@ impl EngineQueue for FakeEngine {
         let v: Value = serde_json::from_str(&line)?;
         self.queued.lock().push(v["task"].clone());
         Ok(())
+    }
+    fn need_bodies(&self, _a: &str, ids: &[String]) {
+        self.bodies.lock().extend(ids.iter().cloned());
     }
 }
 
@@ -922,13 +927,35 @@ fn contacts_search_timing() {
 fn draft_create_timing() {
     let e = env();
     let body = "<p>".to_string() + &"lorem ipsum dolor sit amet ".repeat(4000) + "</p>"; // ~100 KB
+    // The forward carries 5 attachments, 10 MB in all (docs/attachments.md §4).
+    let files: Vec<Value> = (0..5)
+        .map(|i| json!({"__cls": "File", "id": format!("BenchFile{i}"), "aid": G, "filename": format!("Invoice-{i}.pdf"), "size": 2_000_000, "contentType": "application/pdf", "messageId": "t1"}))
+        .collect();
     insert_msg(&e.mail(), G, "tt", "t1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME), ("", "c@ext.test")],
-        &[], json!({}), Some(&body));
+        &[], json!({"files": files}), Some(&body));
+    for i in 0..5 {
+        let p = ids::file_path(&e.files(), &format!("BenchFile{i}"), &format!("Invoice-{i}.pdf"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![1u8; 2_000_000]).unwrap();
+    }
+    // A forward whose body shows 6 photos of 1.5 MB (9 MB inline, under the 10 MB cap): each
+    // read, hashed and sent to the editor as a data: URI.
+    let imgs: Vec<Value> = (0..6)
+        .map(|i| json!({"__cls": "File", "id": format!("BenchImg0{i}"), "aid": G, "filename": format!("photo{i}.jpg"), "size": 1_500_000, "contentType": "image/jpeg", "contentId": format!("p{i}@mail"), "messageId": "ti1"}))
+        .collect();
+    let img_body: String = (0..6).map(|i| format!(r#"<p>shot {i}</p><img src="cid:p{i}@mail">"#)).collect();
+    insert_msg(&e.mail(), G, "tti", "ti1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": imgs}), Some(&img_body));
+    for i in 0..6 {
+        let p = ids::file_path(&e.files(), &format!("BenchImg0{i}"), &format!("photo{i}.jpg"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i as u8; 1_500_000]).unwrap();
+    }
     e.c.identities().unwrap(); // first-run seeding is not part of the per-draft cost
     for (name, args) in [
         ("new", new_args(&["bob@ext.test"])),
         ("replyAll (100 KB quote)", reply_args(DraftKind::ReplyAll, "tt")),
-        ("forward", reply_args(DraftKind::Forward, "tt")),
+        ("forward (5 files, 10 MB)", reply_args(DraftKind::Forward, "tt")),
+        ("forward inline (6 body photos, 9 MB)", reply_args(DraftKind::Forward, "tti")),
     ] {
         let mut ts: Vec<_> = (0..20)
             .map(|_| {
@@ -939,7 +966,9 @@ fn draft_create_timing() {
             .collect();
         ts.sort();
         println!("draft_create {name}: p50 {:?} max {:?}", ts[10], ts[19]);
-        assert!(ts[10].as_millis() < 50);
+        // 9 MB of body photos is base64-encoded for the editor: budgeted on its own.
+        let limit = if name.starts_with("forward inline") { 150 } else { 50 };
+        assert!(ts[10].as_millis() < limit);
     }
 }
 
@@ -1719,4 +1748,286 @@ fn quit_warning_counts_sends_due_within_a_day() {
         e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap();
     }
     assert_eq!(e.c.sends_due_within(now, 86_400).unwrap(), (2, Some(now + 3600)));
+}
+
+// ---- attachments on forwards (docs/attachments.md §3.5) ------------------------------------
+
+const PNG_1PX: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+
+/// An engine file written a while ago (settled: `attach::engine_file_settled`).
+fn put_engine_file(e: &Env, id: &str, name: &str, bytes: &[u8]) {
+    let p = put_fresh_engine_file(e, id, name, bytes);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(past).unwrap();
+}
+
+/// An engine file the engine has only just written.
+fn put_fresh_engine_file(e: &Env, id: &str, name: &str, bytes: &[u8]) -> PathBuf {
+    let p = ids::file_path(&e.files(), id, &ids::engine_filename_on_disk(name));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+#[test]
+fn forward_keeps_body_images_inline_and_forwards_other_cid_parts_as_attachments() {
+    let e = env();
+    let db = e.mail();
+    let files = json!([
+        {"__cls": "File", "id": "PdfFile01", "aid": G, "filename": "Invoice.pdf", "size": 5, "contentType": "application/pdf", "messageId": "fi1"},
+        {"__cls": "File", "id": "ImgFile01", "aid": G, "filename": "image001.png", "size": 16, "contentType": "image/png", "contentId": "img1@mail", "messageId": "fi1"},
+        {"__cls": "File", "id": "LogoFile1", "aid": G, "filename": "logo.png", "size": 16, "contentType": "image/png", "contentId": "logo@mail", "messageId": "fi1"}
+    ]);
+    insert_msg(&db, G, "tfi", "fi1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": files, "subject": "Plan"}),
+        Some(r#"<p>chart:</p><img src="cid:img1@mail" alt="chart"><p>see attached</p>"#));
+    put_engine_file(&e, "PdfFile01", "Invoice.pdf", b"%PDF-");
+    put_engine_file(&e, "ImgFile01", "image001.png", PNG_1PX);
+    put_engine_file(&e, "LogoFile1", "logo.png", PNG_1PX);
+
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfi")).unwrap();
+    assert!(d.attachments.iter().all(|a| a.state == "ready"));
+    let inline: Vec<_> = d.attachments.iter().filter(|a| a.content_id.is_some()).collect();
+    assert_eq!(inline.len(), 1, "only the image the body shows is inline: {:?}", d.attachments);
+    let cid = inline[0].content_id.clone().unwrap();
+    assert!(cid.ends_with(super::inline::CID_SUFFIX), "{cid}");
+    assert_eq!(inline[0].filename, "image001.png");
+    let logo = d.attachments.iter().find(|a| a.filename == "logo.png").unwrap();
+    assert_eq!(logo.content_id, None, "an unreferenced cid part becomes a normal attachment");
+    // The editor shows the image (data: URI); the engine gets the cid: reference.
+    assert!(d.body_html.contains("data:image/png;base64,"), "{}", d.body_html);
+    let m = e.c.load(&d.draft_id).unwrap().engine_draft();
+    assert!(m.body.contains(&format!("cid:{cid}")), "{}", m.body);
+    assert!(!m.body.contains("cid:img1@mail"));
+    assert_eq!(d.earlier_files, None);
+    assert!(!d.source_pending);
+
+    // The editor saves its data: URI back: still one part, the same one.
+    let d2 = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(d.body_html.clone()), ..Default::default() }).unwrap();
+    assert_eq!(d2.attachments.len(), 3);
+    // Deleting the image from the body takes the part out of the draft.
+    let d3 = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some("<p>fyi</p>".into()), ..Default::default() }).unwrap();
+    assert_eq!(d3.attachments.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>(), ["Invoice.pdf", "logo.png"]);
+
+    // A reply still drops body images.
+    let r = e.c.draft_create(reply_args(DraftKind::Reply, "tfi")).unwrap();
+    assert!(!r.body_html.contains("cid:") && !r.body_html.contains("data:image"), "{}", r.body_html);
+    assert!(r.attachments.is_empty());
+}
+
+#[test]
+fn forward_of_a_message_not_downloaded_waits_for_its_files_and_send_says_so() {
+    let e = env();
+    let db = e.mail();
+    // Body not downloaded: the file list is not known yet.
+    insert_msg(&db, G, "tfp", "fp1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"subject": "PO"}), None);
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfp")).unwrap();
+    assert!(d.source_pending);
+    assert!(d.attachments.is_empty());
+    assert_eq!(*e.engine.bodies.lock(), vec!["fp1".to_string()], "the engine is asked for the body");
+    // Still not there: nothing changes; Retry asks again.
+    let d = e.c.draft_refresh_files(&d.draft_id, true).unwrap();
+    assert!(d.source_pending);
+    assert_eq!(e.engine.bodies.lock().len(), 2);
+    // The body and its file arrive.
+    let files = json!([{"__cls": "File", "id": "PoFile001", "aid": G, "filename": "PO-4471.pdf", "size": 5, "contentType": "application/pdf", "messageId": "fp1"}]);
+    let mut data: Value = serde_json::from_str(&db.query_row("SELECT data FROM Message WHERE id='fp1'", [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+    data["files"] = files;
+    db.execute("UPDATE Message SET data=?1 WHERE id='fp1'", params![data.to_string()]).unwrap();
+    db.execute("INSERT INTO MessageBody (id, value) VALUES ('fp1', '<p>PO attached</p>')", []).unwrap();
+    put_engine_file(&e, "PoFile001", "PO-4471.pdf", b"%PDF-");
+    let before = d.body_html.clone();
+    assert!(before.contains("snippet text") && !before.contains("PO attached"), "{before}");
+    let d = e.c.draft_refresh_files(&d.draft_id, false).unwrap();
+    assert!(!d.source_pending);
+    assert_eq!(d.attachments.len(), 1);
+    assert_eq!((d.attachments[0].filename.as_str(), d.attachments[0].state.as_str()), ("PO-4471.pdf", "ready"));
+    assert_ne!(d.attachments[0].id, "PoFile001", "the draft owns a copy");
+    // The untouched preview quote became the full original; the composer swaps on the bump.
+    assert!(d.body_html.contains("PO attached"), "{}", d.body_html);
+    assert_eq!((d.quote_rev, d.quote_preview), (1, false));
+    let m = e.c.load(&d.draft_id).unwrap().engine_draft();
+    assert!(m.body.contains("PO attached"), "the full text is sent: {}", m.body);
+}
+
+#[test]
+fn forward_whose_preview_quote_was_edited_keeps_the_edit_and_sends_body_images_as_files() {
+    let e = env();
+    let db = e.mail();
+    insert_msg(&db, G, "tfq", "fq1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"subject": "Photos"}), None);
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfq")).unwrap();
+    assert!(d.source_pending);
+    // The owner rewrites the quoted preview before the original arrives.
+    let edited = d.body_html.replace("snippet text", "my own summary");
+    e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(edited), ..Default::default() }).unwrap();
+    let files = json!([
+        {"__cls": "File", "id": "Shot00001", "aid": G, "filename": "image001.png", "size": 16, "contentType": "image/png", "contentId": "shot@mail", "messageId": "fq1"},
+        {"__cls": "File", "id": "Doc000001", "aid": G, "filename": "Notes.pdf", "size": 5, "contentType": "application/pdf", "messageId": "fq1"}
+    ]);
+    let mut data: Value = serde_json::from_str(&db.query_row("SELECT data FROM Message WHERE id='fq1'", [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+    data["files"] = files;
+    db.execute("UPDATE Message SET data=?1 WHERE id='fq1'", params![data.to_string()]).unwrap();
+    db.execute("INSERT INTO MessageBody (id, value) VALUES ('fq1', '<p>look <img src=\"cid:shot@mail\"></p>')", []).unwrap();
+    put_engine_file(&e, "Shot00001", "image001.png", PNG_1PX);
+    put_engine_file(&e, "Doc000001", "Notes.pdf", b"%PDF-");
+    let d = e.c.draft_refresh_files(&d.draft_id, false).unwrap();
+    assert!(!d.source_pending);
+    assert!(d.quote_preview, "send asks twice: the quote is only a preview");
+    assert_eq!(d.quote_rev, 0);
+    assert!(d.body_html.contains("my own summary") && !d.body_html.contains("look"), "{}", d.body_html);
+    let names: Vec<_> = d.attachments.iter().map(|a| (a.filename.as_str(), a.content_id.is_some())).collect();
+    assert_eq!(names, [("image001.png", false), ("Notes.pdf", false)], "the body image is not dropped: it goes as a file");
+}
+
+#[test]
+fn a_forwarded_original_still_being_written_is_not_copied_until_it_settles() {
+    let e = env();
+    let db = e.mail();
+    let files = json!([{"__cls": "File", "id": "Half00001", "aid": G, "filename": "Big.pdf", "size": 1000, "contentType": "application/pdf", "messageId": "fh1"}]);
+    insert_msg(&db, G, "tfh", "fh1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": files}), Some("<p>big</p>"));
+    // Half written (fewer bytes than the File row says, and fresh).
+    let p = put_fresh_engine_file(&e, "Half00001", "Big.pdf", b"%PDF-1.7 partial");
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfh")).unwrap();
+    assert_eq!(d.attachments[0].state, "fetching");
+    let d = e.c.draft_refresh_files(&d.draft_id, false).unwrap();
+    assert_eq!(d.attachments[0].state, "fetching", "not adopted while being written");
+    assert!(super::send::preflight_files(&e.files(), &e.c.load(&d.draft_id).unwrap().files).is_err());
+    // Complete (the size the row says): adopted at once.
+    std::fs::write(&p, vec![b'x'; 1000]).unwrap();
+    let d = e.c.draft_refresh_files(&d.draft_id, false).unwrap();
+    assert_eq!(d.attachments[0].state, "ready");
+    // A size that never matches (the provider's estimate) is trusted once left alone a second.
+    assert!(!attach::engine_file_settled(&p, 999));
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(past).unwrap();
+    assert!(attach::engine_file_settled(&p, 999));
+}
+
+#[test]
+fn forward_cid_references_match_whole_ids_and_big_body_images_go_as_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mk = |id: &str, cid: &str, size: usize| {
+        let p = dir.path().join(format!("{id}.png"));
+        std::fs::write(&p, vec![id.len() as u8 + size as u8; size]).unwrap();
+        StoredFile {
+            id: id.into(),
+            filename: format!("{id}.png"),
+            size: size as u64,
+            content_type: "image/png".into(),
+            content_id: Some(cid.into()),
+            local_filename: Some(format!("{id}.png")),
+            part_id: None,
+            message_id: None,
+            path: Some(p.to_string_lossy().into_owned()),
+            owned: true,
+        }
+    };
+    // cid:img1 must not match inside cid:img10.
+    let mut fs = vec![mk("a", "img1", 10), mk("b", "img10", 20)];
+    let body = r#"<img src="cid:img10"><img src='cid:img1'>"#;
+    let out = attach::forward_inline(body, &mut fs);
+    let (c1, c10) = (fs[0].content_id.clone().unwrap(), fs[1].content_id.clone().unwrap());
+    assert_ne!(c1, c10);
+    assert_eq!(out, format!(r#"<img src="cid:{c10}"><img src='cid:{c1}'>"#));
+    assert!(attach::references_cid("x cid:img1)", "img1") && !attach::references_cid("cid:img10", "img1"));
+    // Over the per-image cap: attached instead, and its <img> leaves the quote.
+    let big = attach::FORWARD_INLINE_MAX as usize + 1;
+    let mut fs = vec![mk("c", "huge@x", big), mk("d", "small@x", 10)];
+    let out = attach::forward_inline(r#"<p><img src="cid:huge@x"><img src="cid:small@x"></p>"#, &mut fs);
+    assert_eq!(fs[0].content_id, None);
+    assert!(fs[1].content_id.as_deref().is_some_and(|c| c.ends_with(super::inline::CID_SUFFIX)));
+    assert!(!out.contains("huge@x") && out.matches("<img").count() == 1, "{out}");
+    // Past the total: the rest go as files.
+    let each = (attach::FORWARD_INLINE_TOTAL / 3 + 1) as usize;
+    let mut fs = vec![mk("e", "p1", each), mk("f", "p2", each), mk("g", "p3", each)];
+    attach::forward_inline(r#"<img src="cid:p1"><img src="cid:p2"><img src="cid:p3">"#, &mut fs);
+    assert_eq!(fs.iter().filter(|f| f.content_id.is_some()).count(), 2);
+}
+
+#[test]
+fn an_attached_photo_with_a_content_id_counts_as_an_earlier_file() {
+    let e = env();
+    let db = e.mail();
+    // Apple Mail sends attached photos with a Content-ID the body never shows.
+    let f0 = json!([
+        {"__cls": "File", "id": "Photo0001", "aid": G, "filename": "IMG_0042.jpeg", "size": 16, "contentType": "image/jpeg", "contentId": "photo@apple", "messageId": "fa0"},
+        {"__cls": "File", "id": "Logo00001", "aid": G, "filename": "logo.png", "size": 16, "contentType": "image/png", "contentId": "logo@x", "messageId": "fa0"}
+    ]);
+    insert_msg(&db, G, "tfa", "fa0", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": f0}), Some(r#"<p>photo attached</p><img src="cid:logo@x">"#));
+    insert_msg(&db, G, "tfa", "fa1", 2000, &[("Ann", "ann@ext.test")], &[("", G_ME)], &[], json!({}), Some("<p>nice</p>"));
+    put_engine_file(&e, "Photo0001", "IMG_0042.jpeg", PNG_1PX);
+    put_engine_file(&e, "Logo00001", "logo.png", PNG_1PX);
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfa")).unwrap();
+    assert_eq!(d.earlier_files.expect("offered").names, ["IMG_0042.jpeg"], "the logo the body shows is left out");
+}
+
+#[test]
+fn forwarded_file_still_downloading_is_fetching_and_send_refuses_in_plain_words() {
+    let e = env();
+    let db = e.mail();
+    let files = json!([{"__cls": "File", "id": "LateFile1", "aid": G, "filename": "Quote.xlsx", "size": 4, "contentType": "application/vnd.ms-excel", "messageId": "fl1", "partId": "2"}]);
+    insert_msg(&db, G, "tfl", "fl1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": files}), Some("<p>quote</p>"));
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfl")).unwrap();
+    assert_eq!(d.attachments[0].state, "fetching");
+    assert_eq!(*e.engine.bodies.lock(), vec!["fl1".to_string()]);
+    e.c.draft_update(&d.draft_id, DraftPatch { to: Some(vec![p("Dan", "dan@ext.test")]), ..Default::default() }).unwrap();
+    let err = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap_err().to_string();
+    assert!(err.contains("Quote.xlsx") && err.contains("from the original message hasn\u{2019}t downloaded yet"), "{err}");
+    assert!(!err.contains("Mailspring"));
+    assert!(e.c.appdb.outbox_list(&[]).unwrap().is_empty(), "nothing queued");
+    // It arrives: the draft takes its own copy and the send goes.
+    put_engine_file(&e, "LateFile1", "Quote.xlsx", b"xlsx");
+    let d = e.c.draft_refresh_files(&d.draft_id, false).unwrap();
+    assert_eq!(d.attachments[0].state, "ready");
+    assert!(d.attachments[0].path.is_some());
+    e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+}
+
+#[test]
+fn forward_over_the_size_limit_is_refused_at_send() {
+    let e = env();
+    let db = e.mail();
+    let files = json!([{"__cls": "File", "id": "BigFile01", "aid": G, "filename": "scan.pdf", "size": 30_500_000u64, "contentType": "application/pdf", "messageId": "fb1"}]);
+    insert_msg(&db, G, "tfb", "fb1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": files}), Some("<p>scan</p>"));
+    put_engine_file(&e, "BigFile01", "scan.pdf", b"%PDF-");
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfb")).unwrap();
+    assert_eq!(d.attachments.len(), 1, "the forward opens; the composer shows the limit");
+    e.c.draft_update(&d.draft_id, DraftPatch { to: Some(vec![p("Dan", "dan@ext.test")]), ..Default::default() }).unwrap();
+    let err = e.c.draft_send(&d.draft_id, SendOptions::default()).unwrap_err().to_string();
+    assert_eq!(err, "These attachments total 31 MB. The limit is 25 MB, so remove some to send.");
+}
+
+#[test]
+fn forward_offers_files_on_earlier_messages_and_adds_them_on_request() {
+    let e = env();
+    let db = e.mail();
+    let f0 = json!([{"__cls": "File", "id": "InvOld001", "aid": G, "filename": "Invoice.pdf", "size": 3, "contentType": "application/pdf", "messageId": "fe0"}]);
+    let f1 = json!([
+        {"__cls": "File", "id": "InvNew001", "aid": G, "filename": "Invoice.pdf", "size": 5, "contentType": "application/pdf", "messageId": "fe1"},
+        {"__cls": "File", "id": "Sheet0001", "aid": G, "filename": "Budget.xlsx", "size": 7, "contentType": "application/vnd.ms-excel", "messageId": "fe1"},
+        {"__cls": "File", "id": "SigLogo01", "aid": G, "filename": "logo.png", "size": 16, "contentType": "image/png", "contentId": "logo@x", "messageId": "fe1"}
+    ]);
+    insert_msg(&db, G, "tfe", "fe0", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": f0}), Some("<p>v1</p>"));
+    insert_msg(&db, G, "tfe", "fe1", 2000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[], json!({"files": f1}), Some(r#"<p>invoice attached</p><img src="cid:logo@x">"#));
+    insert_msg(&db, G, "tfe", "fe2", 3000, &[("Ann", "ann@ext.test")], &[("", G_ME)], &[], json!({}), Some("<p>approved</p>"));
+    for (id, n) in [("InvOld001", "Invoice.pdf"), ("InvNew001", "Invoice.pdf"), ("Sheet0001", "Budget.xlsx"), ("SigLogo01", "logo.png")] {
+        put_engine_file(&e, id, n, b"data");
+    }
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tfe")).unwrap();
+    assert!(d.attachments.is_empty(), "never added silently");
+    let ef = d.earlier_files.clone().expect("offered");
+    assert_eq!(ef.count, 3);
+    assert_eq!(ef.names, ["Invoice.pdf", "Invoice.pdf", "Budget.xlsx"]);
+    assert_eq!(ef.size, 15, "two different files of one name both count; the signature logo is left out");
+    let d = e.c.draft_add_thread_files(&d.draft_id).unwrap();
+    assert_eq!(d.earlier_files, None);
+    let names: Vec<_> = d.attachments.iter().map(|a| (a.filename.as_str(), a.size)).collect();
+    assert_eq!(names, [("Invoice.pdf", 3), ("Invoice.pdf", 5), ("Budget.xlsx", 7)]);
+    assert!(d.attachments.iter().all(|a| a.state == "ready" && a.content_id.is_none()));
+    // Again: nothing doubles.
+    let d = e.c.draft_add_thread_files(&d.draft_id).unwrap();
+    assert_eq!(d.attachments.len(), 3);
+    // Forwarding the message that has the files offers nothing more.
+    let d = e.c.draft_create(DraftCreateArgs { message_id: Some("fe1".into()), ..reply_args(DraftKind::Forward, "tfe") }).unwrap();
+    assert_eq!(d.earlier_files, None);
+    assert_eq!(d.attachments.len(), 3);
 }

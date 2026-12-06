@@ -31,6 +31,9 @@ describe("FocusSession", () => {
     expect(s.current).toBeNull();
     expect(s.left()).toBe(1);
     expect(s.stats()).toEqual({ done: 1, replied: 1, snoozed: 0, thinking: 1, inbox: 0 });
+    // The end card says "reminders set", never "snoozed" (docs/remind-me.md §7).
+    expect(FocusSession.summary({ done: 2, replied: 0, snoozed: 3, thinking: 0, inbox: 0 })).toEqual(["2 done", "3 reminders set"]);
+    expect(FocusSession.summary({ done: 0, replied: 0, snoozed: 1, thinking: 0, inbox: 0 })).toEqual(["1 reminder set"]);
     expect(s.revisitSkipped()).toBe(true);
     expect(s.currentId).toBe("b");
   });

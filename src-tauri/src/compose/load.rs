@@ -214,6 +214,19 @@ pub fn thread_of_message(conn: &Connection, message_id: &str) -> Result<Option<S
         .flatten())
 }
 
+/// Load the bodies of `thread`'s messages that carry an image with a Content-ID, so a body
+/// image can be told from an attached photo (`attach::looks_inline`).
+pub fn load_cid_bodies(conn: &Connection, thread: &mut SourceThread) -> Result<()> {
+    for m in thread.messages.iter_mut() {
+        if m.body.is_none()
+            && m.files.iter().any(|f| f.content_id.is_some() && f.content_type.to_ascii_lowercase().starts_with("image/"))
+        {
+            m.body = load_body(conn, &m.id)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn load_body(conn: &Connection, message_id: &str) -> Result<Option<String>> {
     Ok(conn
         .prepare_cached("SELECT value FROM MessageBody WHERE id = ?1")?

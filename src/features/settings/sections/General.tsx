@@ -6,8 +6,8 @@ import { errorText, settingsApi } from "../api";
 import { DefaultMailApp } from "../NativeSettings";
 import { registerSettingsGroup } from "../registry";
 import { useSettings } from "../store";
-import { Row, Segmented, Switch, useSetting } from "../ui";
-import type { Theme } from "../schema";
+import { Row, Segmented, Switch, TextField, useSetting } from "../ui";
+import type { ReadingPane, Theme } from "../schema";
 
 registerSettingsGroup({
   id: "general.main",
@@ -16,7 +16,9 @@ registerSettingsGroup({
   rows: [
     { id: "general.theme", label: "Appearance", tip: "Auto follows macOS.", keywords: ["theme", "dark mode", "light mode"], keys: ["appearance.theme"] },
     { id: "general.sidebar", label: "Collapse sidebar", tip: "Shrinks the sidebar to a rail of icons.", keywords: ["layout", "rail"], keys: ["layout.sidebarCollapsed"] },
-    { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends, snoozes and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
+    { id: "general.readingPane", label: "Reading pane", tip: "Shows the conversation beside the list; narrow windows show one column.", keywords: ["layout", "preview", "three pane", "split view", "columns"], keys: ["layout.readingPane", "layout.paneListWidth"], palette: true },
+    { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
+    { id: "general.saveFolder", label: "Save attachments to", tip: "Where ⌘S and ⇧⌘S save attachments; empty means your Downloads folder.", keywords: ["attachments", "download", "folder", "save"], keys: ["attachments.saveFolder"] },
     { id: "general.defaultMail", label: "Default mail app", tip: "mailto: links open in Peregrine.", keywords: ["mailto", "handler"] },
     { id: "general.settingsFile", label: "Settings file", tip: "settings.json holds these settings; keys and tokens stay in the Keychain.", keywords: ["settings.json", "backup", "finder"] },
   ],
@@ -26,7 +28,9 @@ registerSettingsGroup({
 function General() {
   const theme = useSetting("appearance.theme");
   const sidebar = useSetting("layout.sidebarCollapsed");
+  const pane = useSetting("layout.readingPane");
   const login = useSetting("app.launchAtLogin");
+  const saveFolder = useSetting("attachments.saveFolder");
   const { path } = useSettings();
   return (
     <>
@@ -45,8 +49,22 @@ function General() {
       <Row id="general.sidebar" state={sidebar.state} cmd="layout.toggleSidebar">
         <Switch label="Collapse sidebar" checked={sidebar.value} onChange={(v) => void sidebar.set(v)} />
       </Row>
+      <Row id="general.readingPane" state={pane.state} cmd="layout.toggleReadingPane">
+        <Segmented<ReadingPane>
+          label="Reading pane"
+          value={pane.value}
+          onChange={(v) => void pane.set(v)}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "right", label: "On" },
+          ]}
+        />
+      </Row>
       <Row id="general.openAtLogin" state={login.state}>
         <Switch label="Open at login" checked={login.value} onChange={(v) => void login.set(v)} />
+      </Row>
+      <Row id="general.saveFolder" state={saveFolder.state} cmd="attachment.save">
+        <TextField label="Save attachments to" value={saveFolder.value ?? ""} placeholder="~/Downloads" onCommit={(v) => void saveFolder.set(v.trim() ? v.trim() : null)} />
       </Row>
       <DefaultMailApp />
       <Row id="general.settingsFile">

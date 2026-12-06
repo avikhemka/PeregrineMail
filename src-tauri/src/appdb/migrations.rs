@@ -274,6 +274,13 @@ CREATE TABLE IF NOT EXISTS edit_lesson (
   draft_span TEXT, final_span TEXT, n INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS reply_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // 10: Remind me (docs/remind-me.md §6.2). A snooze gets the reminder's mode: 1 = "if no
+    // reply" (a reply brings it back and ends it: what every snooze did before, so existing
+    // rows keep their behaviour), 0 = "regardless" (a reply brings it back and a follow-up
+    // brings it back again at its time). Idempotent (IDEMPOTENT_FROM).
+    r#"
+ALTER TABLE snoozes ADD COLUMN if_no_reply INTEGER NOT NULL DEFAULT 1;
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {
@@ -658,7 +665,7 @@ mod tests {
         let mut c = db_v8();
         migrate(&mut c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, latest());
         assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"));
         let t = tables(&c);
         for name in V9_TABLES {
@@ -700,6 +707,31 @@ mod tests {
         assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"), "column repaired");
         let idx: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'chip_event_at'", [], |r| r.get(0)).unwrap();
         assert_eq!(idx, 1, "index repaired");
+    }
+
+    #[test]
+    fn v10_snoozes_get_a_mode_and_existing_ones_stay_if_no_reply() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            c.execute_batch(sql).unwrap();
+        }
+        for sql in &MIGRATIONS[5..9] {
+            run_idempotent(&c, sql, false).unwrap();
+        }
+        c.pragma_update(None, "user_version", 9).unwrap();
+        c.execute(
+            "INSERT INTO snoozes (id, account_id, thread_id, until, original_folder_ids_json, original_label_ids_json, state, created_at, updated_at) \
+             VALUES ('s1', 'a', 't', 100, '[]', '[]', 'active', 1, 1)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        assert!(cols(&c, "snoozes").iter().any(|x| x == "if_no_reply"));
+        let m: i64 = c.query_row("SELECT if_no_reply FROM snoozes WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 1, "an existing snooze keeps behaving as 'if no reply'");
+        // Idempotent: run again, nothing to add.
+        migrate(&mut c).unwrap();
+        assert!(!run_idempotent(&c, MIGRATIONS[9], false).unwrap());
     }
 
     #[test]

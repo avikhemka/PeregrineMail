@@ -141,9 +141,9 @@ const CTX = {
   split: async (app) => app.until((s) => s.split && s.rows.length, "a split tab active"),
   snoozed: async (app) => {
     await app.press("h");
-    await app.until((s) => has(s, "Snooze until"), "snooze picker");
+    await app.until((s) => has(s, "Remind me"), "snooze picker");
     await app.press("enter");
-    await app.until((s) => !s.dialogs.length && s.toasts.some((t) => /Snoozed until/.test(t)), "snoozed one");
+    await app.until((s) => !s.dialogs.length && s.toasts.some((t) => /^Reminder .* · if no reply$/.test(t)), "reminder set on one");
     await app.press("g h");
     return app.until((s) => s.title === "Reminders" && s.snoozed >= 1, "Snoozed view with a row");
   },
@@ -186,7 +186,7 @@ const CTX = {
   },
   "when-picker": async (app) => {
     await app.press("h");
-    return app.until((s) => has(s, "Snooze until"), "snooze picker open");
+    return app.until((s) => has(s, "Remind me"), "snooze picker open");
   },
   "ai-ask": async (app) => {
     await app.press("shift+a");
@@ -2527,8 +2527,10 @@ test("Settings content keys: → enters the section, ↓/↑ go row to row, ← 
   await app.press("down");
   assert.equal(await rowOfFocus(app), "general.sidebar");
   await app.press("down");
+  assert.equal(await rowOfFocus(app), "general.readingPane");
+  await app.press("down");
   assert.equal(await rowOfFocus(app), "general.openAtLogin");
-  await app.press("up");
+  await app.press("up", "up");
   assert.equal(await rowOfFocus(app), "general.sidebar");
   await app.press("left");
   assert.equal(await app.eval(() => document.activeElement?.classList.contains("set-nav-item") && document.activeElement.textContent?.includes("General")), true, "← is back on General in the list");

@@ -52,7 +52,7 @@
   gap: var(--s-3);
 }
 
-/* Triage buttons (Done, Snooze, Move, Star, Trash): quiet icons, the key in the tooltip. */
+/* Triage buttons (Done, Remind me, Move, Star, Trash): quiet icons, the key in the tooltip. */
 .tv-actions {
   display: inline-flex;
   align-items: center;
@@ -632,7 +632,7 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  max-width: 300px;
+  max-width: 100%;
   height: 32px;
   border: 1px solid var(--rule);
   border-radius: var(--r-2);
@@ -645,7 +645,10 @@
   color: var(--ink-3);
 }
 
+/* Names are middle-truncated in code (fileKind.middleTruncate), so the end always shows: the
+   CSS ellipsis is only a last resort in a very narrow pane. */
 .file-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -776,9 +779,67 @@
   text-underline-offset: 2px;
 }
 
-.file-main:focus-visible {
+/* The attachment cursor is real focus: a ring however it got there (A, ← / →, the preview's arrows). */
+.file-main:focus-visible,
+.file-main:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.file--target {
+  border-color: var(--rule-strong);
+}
+
+/* The one chip Space previews right now. */
+.file-key {
+  flex: none;
+  margin-left: 2px;
+  padding: 0 5px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-1);
+  font: inherit;
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  color: var(--ink-3);
+  background: var(--surface);
+}
+
+.file--saved {
+  border-color: var(--state-ok, var(--accent));
+}
+
+.file--saved svg {
+  color: var(--state-ok, var(--accent));
+}
+
+.files-wrap {
+  margin: var(--s-4) 0 0;
+}
+
+.files-wrap > .files {
+  margin: 0;
+}
+
+.files-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A folded message with attachments: a paperclip (and count) before the date. */
+.msg-clip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: center;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .file-actions {

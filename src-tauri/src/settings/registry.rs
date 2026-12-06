@@ -231,6 +231,16 @@ fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     }
 }
 
+/// A folder path: absolute, `~` or `~/…` (a relative path would resolve against wherever the
+/// app happened to start); empty = the default.
+fn folder(v: &Value) -> Result<Value, String> {
+    match opt_string(v, 1024)? {
+        Value::String(s) if s == "~" || s.starts_with("~/") || s.starts_with('/') => Ok(json!(s)),
+        Value::String(_) => Err("must be a full folder path, like ~/Documents/Mail or /Users/me/Mail".into()),
+        other => Ok(other),
+    }
+}
+
 /// A key's earlier default, when a release changed it: (the settings.json `version` that
 /// introduced the new default, the old default). The mirror writes every effective value,
 /// defaults included, so a file written before the change still says the old default;
@@ -271,6 +281,7 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef { key: "remind.auto", doc: "Default reminders: off, or on every message to someone outside my domains.", default: || json!("off"), validate: |v| one_of(v, &["off", "external"]) },
     KeyDef { key: "remind.autoDays", doc: "Default reminders wait this many days.", default: || json!(3), validate: |v| int_range(v, 1, 7, "days") },
     KeyDef { key: "remind.weekdaysOnly", doc: "A default reminder due on Saturday or Sunday moves to Monday.", default: || json!(true), validate: boolean },
+    KeyDef { key: "attachments.saveFolder", doc: "Folder ⌘S and ⇧⌘S save attachments into; null = Downloads.", default: || Value::Null, validate: folder },
     KeyDef { key: "focus.order", doc: "Focus mode's order: smart (people writing to you and waiting on you first), newest or oldest first.", default: || json!("smart"), validate: |v| one_of(v, &["smart", "newest", "oldest"]) },
     KeyDef {
         key: "undoSendSeconds",
@@ -358,6 +369,17 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: "reading.paneMarkReadAfter",
+        doc: "Reading pane: a conversation shown beside the list counts as read after this many seconds on screen \
+              (0, 1, 2 or 5; default 2); null = only when opened with Enter. reading.markReadOnOpen off turns it off too.",
+        default: || json!(2),
+        validate: |v| match v {
+            Value::Null => Ok(Value::Null),
+            Value::Number(n) if matches!(n.as_i64(), Some(0 | 1 | 2 | 5)) && n.is_i64() => Ok(v.clone()),
+            _ => Err("must be 0, 1, 2 or 5 seconds, or null (only when opened)".into()),
+        },
+    },
+    KeyDef {
         key: "notify.enabled",
         doc: "Show macOS notifications for new mail (NAV-7).",
         default: || json!(true),
@@ -386,6 +408,18 @@ pub static KEYS: &[KeyDef] = &[
         doc: "Collapse the sidebar to an icon rail (⌘\\ or the palette's \"Toggle sidebar\").",
         default: || json!(false),
         validate: boolean,
+    },
+    KeyDef {
+        key: "layout.readingPane",
+        doc: "Reading pane: \"right\" shows the conversation beside the list (⌘⇧\\, View › Reading Pane); \"off\" (default) opens it full width.",
+        default: || json!("off"),
+        validate: |v| one_of(v, &["off", "right"]),
+    },
+    KeyDef {
+        key: "layout.paneListWidth",
+        doc: "Reading pane: the list column's width in px, 300–1200 (default 380; the divider sets it).",
+        default: || json!(380),
+        validate: |v| int_range(v, 300, 1200, "px"),
     },
     KeyDef {
         key: "app.launchAtLogin",

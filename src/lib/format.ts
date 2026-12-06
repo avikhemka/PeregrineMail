@@ -39,7 +39,7 @@ export type ViewGroup = "work" | "records" | "more";
 export const ROLE_VIEWS: { role: Role; title: string; cmd: string; group: ViewGroup; note?: string }[] = [
   { role: "inbox", title: "Inbox", cmd: "go.inbox", group: "work" },
   { role: "thinklater", title: "Think later", cmd: "go.thinkLater", group: "work", note: "Parked with no date. Back when you choose." },
-  { role: "snoozed", title: "Reminders", cmd: "go.snoozed", group: "work", note: "Snoozed or reminded. Back at the time you picked." },
+  { role: "snoozed", title: "Reminders", cmd: "go.snoozed", group: "work", note: "Back in your Inbox at the time you picked." },
   { role: "starred", title: "Starred", cmd: "go.starred", group: "records" },
   { role: "drafts", title: "Drafts", cmd: "go.drafts", group: "records" },
   { role: "sent", title: "Sent", cmd: "go.sent", group: "records" },

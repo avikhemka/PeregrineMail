@@ -1002,6 +1002,16 @@ export interface DraftAttachment {
   path: string | null;
   /** Inline image: reference as `cid:<contentId>` in the body. */
   contentId: string | null;
+  /** "fetching": a forwarded original the engine hasn't downloaded yet (docs/attachments.md
+   *  §3.5); `draft_refresh_files` turns it "ready". Absent: ready. */
+  state?: "ready" | "fetching";
+}
+
+/** A forward whose message has no attachment while earlier messages do (§3.5 step 4). */
+export interface EarlierFiles {
+  count: number;
+  names: string[];
+  size: number;
 }
 
 /** identity::Reason, e.g. {kind:"addressedTo", ...}, {kind:"domainRule", ...}, {kind:"manual"}. */
@@ -1039,6 +1049,14 @@ export interface DraftState {
   /** SND-3: only on `send_undo` of a scheduled send (or a late hold): the time (unix s) it was
    *  scheduled for. The reopened composer re-queues it for that time unless cleared. */
   scheduledFor?: number;
+  /** A forward: files on earlier messages, offered as one chip (never added silently). */
+  earlierFiles?: EarlierFiles | null;
+  /** A forward of a message whose body (and so its file list) hasn't downloaded yet. */
+  sourcePending?: boolean;
+  /** A forward whose original arrived after its preview quote was edited: send asks twice. */
+  quotePreview?: boolean;
+  /** Bumped each time the backend swapped the forward's preview quote for the full original. */
+  quoteRev?: number;
   /** SND-3: the follow-up reminder (days) the cancelled send carried. */
   followUpDays?: number;
   /** R14: the reminder the cancelled send carried. */
@@ -1347,6 +1365,11 @@ export const api = {
   attachPickFiles: () => call<string[]>("attach_pick_files"),
   draftDetach: (draftId: string, fileId: string) =>
     call<DraftState>("draft_detach", { draftId, fileId }),
+  /** A forward's originals not downloaded at creation: adopt what is on disk now (`ask`: ask
+   *  the engine again, the chip's Retry). Local and cheap. */
+  draftRefreshFiles: (draftId: string, ask = false) => call<DraftState>("draft_refresh_files", { draftId, ask }),
+  /** "+ N from earlier messages": attach the conversation's other files. */
+  draftAddThreadFiles: (draftId: string) => call<DraftState>("draft_add_thread_files", { draftId }),
   draftSend: (draftId: string, options: SendOptions = {}) =>
     call<SendResult>("draft_send", { draftId, options }),
   draftDiscard: (draftId: string) => call<void>("draft_discard", { draftId }),

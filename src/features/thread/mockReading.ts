@@ -18,7 +18,32 @@ interface Deps {
   latency: (lo: number, hi: number) => Promise<void>;
   /** The mock accounts' addresses (organisation domains). */
   accountEmails?: () => string[];
+  /** A draft attachment's name (Quick Look of a composer chip). */
+  draftFile?: (draftId: string, attachmentId: string) => string | undefined;
 }
+
+/** What the mock's Quick Look stub shows (e2e reads it; docs/attachments.md §5). */
+export interface MockPreviewState {
+  open: boolean;
+  keys: string[];
+  index: number;
+  name: string | null;
+}
+
+declare global {
+  interface Window {
+    /** Every file_preview call: the keys of its items and the index it opened at. */
+    __pgMockPreviews?: { keys: string[]; index: number }[];
+    __pgMockPreview?: MockPreviewState;
+    /** file_open calls that opened something (ids), and file_save_to calls (ids). */
+    __pgMockOpened?: string[];
+    __pgMockSaved?: string[][];
+    __pgMockSlowDownloadMs?: number;
+  }
+}
+
+/** Types Open asks about first (a short mirror of reading/export.rs). */
+const PROGRAM = /\.(app|command|terminal|tool|sh|scpt|applescript|workflow|pkg|mpkg|dmg|jar|exe|bat|html?|svg|webloc|inetloc)$/i;
 
 /** Automated senders never count as "frequent" in the mock (nobody writes to digest@). */
 const AUTOMATED = /^(digest|letters|hello|news|noreply|no-reply|alerts|receipts|builds|itinerary|updates)@/;
@@ -200,10 +225,12 @@ export function installReadingMock(d: Deps): void {
   });
 
   const ensure = async (fileId: string) => {
-    if (!downloaded.has(fileId) && hash(fileId) % 3 === 0) {
+    // e2e: window.__pgMockSlowDownloadMs makes every file not yet downloaded take that long.
+    const slowMs = typeof window !== "undefined" ? window.__pgMockSlowDownloadMs : undefined;
+    if (!downloaded.has(fileId) && (slowMs || hash(fileId) % 3 === 0)) {
       d.emit("file:progress", { fileId, phase: "downloading", path: null, error: null });
-      await sleep(900 + Math.random() * 900);
-      if (hash(fileId) % 9 === 0) {
+      await sleep(slowMs ?? 900 + Math.random() * 900);
+      if (!slowMs && hash(fileId) % 9 === 0) {
         d.emit("file:progress", { fileId, phase: "error", path: null, error: "The account is offline" });
         throw { code: "file", message: "The account is offline, so the attachment can’t be downloaded now" };
       }
@@ -213,17 +240,132 @@ export function installReadingMock(d: Deps): void {
     return `/mock/files/${fileId}`;
   };
   d.register("file_ensure", async ({ fileId }) => ensure(String(fileId)));
-  d.register("file_open", async ({ fileId }) => {
-    await ensure(String(fileId));
-  });
-  d.register("file_quicklook", async ({ fileId }) => {
-    await ensure(String(fileId));
+
+  /** A stored file's name, from its id (`<thread>:m<k>:f<i>`). */
+  const fileName = (key: string): string => {
+    if (key.includes("/")) {
+      const [draftId, attId] = key.split("/");
+      return d.draftFile?.(draftId, attId) ?? attId;
+    }
+    const tid = key.replace(/:m\d+:f\d+$/, "");
+    try {
+      for (const m of d.threadDetail(tid).messages) {
+        const f = m.files.find((x) => x.id === key);
+        if (f) return f.filename;
+      }
+    } catch {
+      /* not a mock thread */
+    }
+    return key;
+  };
+  type Item = { kind: "file"; id: string } | { kind: "draft"; draftId: string; attachmentId: string };
+  const keyOf = (it: Item) => (it.kind === "file" ? it.id : `${it.draftId}/${it.attachmentId}`);
+
+  // The Quick Look stub: a plain box (not a dialog) that, while open, takes every key as the
+  // real panel does when it is key: ← / → step (preview:current), Space / Esc close
+  // (preview:closed).
+  let panel: { keys: string[]; index: number } | null = null;
+  let previewToken: string | null = null;
+  const state = (): MockPreviewState => ({ open: !!panel, keys: panel?.keys ?? [], index: panel?.index ?? -1, name: panel ? fileName(panel.keys[panel.index]) : null });
+  const draw = () => {
+    if (typeof window === "undefined") return;
+    window.__pgMockPreview = state();
+    let el = document.querySelector<HTMLElement>("[data-mock-preview]");
+    if (!panel) {
+      el?.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      el.setAttribute("data-mock-preview", "");
+      el.style.cssText = "position:fixed;right:24px;bottom:24px;z-index:9999;padding:12px 16px;border-radius:10px;background:rgba(30,30,30,.92);color:#fff;font:13px -apple-system,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.3);pointer-events:none";
+      document.body.appendChild(el);
+    }
+    el.textContent = `Quick Look (mock) · ${fileName(panel.keys[panel.index])} · ${panel.index + 1} of ${panel.keys.length}`;
+    el.setAttribute("data-key", panel.keys[panel.index]);
+  };
+  const close = () => {
+    if (!panel) return;
+    const key = panel.keys[panel.index];
+    panel = null;
+    draw();
+    d.emit("preview:closed", { key });
+  };
+  if (typeof window !== "undefined") window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!panel) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat && (e.key === " " || e.key === "Escape")) return;
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        const n = panel.keys.length;
+        panel.index = (panel.index + (e.key === "ArrowRight" ? 1 : -1) + n) % n;
+        draw();
+        d.emit("preview:current", { key: panel.keys[panel.index] });
+      } else if (e.key === " " || e.key === "Escape") close();
+    },
+    true,
+  );
+  d.register("file_preview", async ({ items, index, token }) => {
+    const list = (items as Item[]) ?? [];
+    const i = Number(index);
+    const keys = list.map(keyOf);
+    if (typeof window !== "undefined") (window.__pgMockPreviews ??= []).push({ keys, index: i });
+    if (panel && panel.keys[panel.index] === keys[i]) {
+      close();
+      return false;
+    }
+    previewToken = String(token);
+    const cur = list[i];
+    if (cur?.kind === "file") await ensure(cur.id);
+    if (previewToken !== String(token)) return false;
+    panel = { keys, index: i };
+    draw();
     return true;
+  });
+  d.register("file_preview_close", async () => {
+    previewToken = null;
+    if (panel) {
+      panel = null;
+      draw();
+    }
+  });
+  d.register("file_open", async ({ fileId, confirmed }) => {
+    const id = String(fileId);
+    const filename = fileName(id);
+    if (PROGRAM.test(filename) && !confirmed) return { needsConfirm: true, filename };
+    await ensure(id);
+    if (typeof window !== "undefined") (window.__pgMockOpened ??= []).push(id);
+    return { needsConfirm: false, filename };
   });
   d.register("file_save", async ({ fileId, path }) => {
     await ensure(String(fileId));
     return path ? String(path) : `~/Downloads/${String(fileId).split(":").pop()}`;
   });
+  const savedNames = new Map<string, number>();
+  d.register("file_save_to", async ({ fileIds }) => {
+    const ids = (fileIds as string[]) ?? [];
+    if (typeof window !== "undefined") (window.__pgMockSaved ??= []).push(ids);
+    const folder = settingsMock.value("attachments.saveFolder") ?? "~/Downloads";
+    const folderName = folder === "~/Downloads" ? "Downloads" : folder.split("/").filter(Boolean).pop() ?? folder;
+    const paths: string[] = [];
+    const failed: { fileId: string; error: string }[] = [];
+    for (const id of ids) {
+      try {
+        await ensure(id);
+        const name = fileName(id);
+        const n = savedNames.get(name) ?? 0;
+        savedNames.set(name, n + 1);
+        const dot = name.lastIndexOf(".");
+        paths.push(`${folder}/${n ? (dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`) : name}`);
+      } catch (e) {
+        failed.push({ fileId: id, error: (e as { message?: string }).message ?? String(e) });
+      }
+    }
+    return { folder, folderName, paths, failed };
+  });
+  d.register("file_reveal", async () => {});
   d.register("file_data_url", async ({ fileId }) => {
     await ensure(String(fileId));
     return svgImage("inline image", 240, 80);

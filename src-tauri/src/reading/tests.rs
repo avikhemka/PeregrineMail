@@ -335,3 +335,15 @@ fn trust_queue_retries_until_the_first_build_succeeds() {
     q(&mut p, &ids(1), true, false);
     assert_eq!(p, (vec![], true));
 }
+
+#[test]
+fn save_folder_setting_is_a_full_path_or_ignored() {
+    let home = dirs::home_dir().unwrap();
+    assert_eq!(super::folder_path("~"), Some(home.clone()));
+    assert_eq!(super::folder_path(" ~/Mail/Saved "), Some(home.join("Mail/Saved")));
+    assert_eq!(super::folder_path("/Volumes/Work"), Some(std::path::PathBuf::from("/Volumes/Work")));
+    // Relative paths would resolve against wherever the app started: Downloads instead.
+    assert_eq!(super::folder_path("Documents/x"), None);
+    assert_eq!(super::folder_path("~user/x"), None);
+    assert_eq!(super::folder_path(""), None);
+}

@@ -1,6 +1,7 @@
 // Browser mock for the M4 workflow commands (installed from src/lib/mock.ts):
-// snooze_set / snooze_cancel / snoozes_list / snooze_edit / snooze_returned_clear,
-// follow_up_set, snooze:returned, and the split inbox (splits_list, split_create /
+// Remind me (remind_set / remind_edit / remind_cancel / remind_restore / reminders_list,
+// docs/remind-me.md §6), the older snooze_* and follow_up_* commands, snooze:returned, and the
+// split inbox (splits_list, split_create /
 // update / delete / reorder, split_preview, threads_pages({kind:"split"})).
 //
 // Knobs: ?snoozefast=1 makes every snooze return after 8 s; ?splits=0 starts
@@ -59,7 +60,7 @@ export function installWorkflowMock(d: Deps): {
   followUps: () => MockFollowUp[];
 } {
   // ── snooze ─────────────────────────────────────────────────────────
-  type Snz = { id: string; accountId: string; threadId: string; until: number; createdAt: number; timer?: ReturnType<typeof setTimeout> };
+  type Snz = { id: string; accountId: string; threadId: string; until: number; createdAt: number; ifNoReply: boolean; timer?: ReturnType<typeof setTimeout> };
   const snoozes = new Map<string, Snz>(); // by thread id
   let seq = 0;
   const FAST = d.params.get("snoozefast") === "1";
@@ -105,7 +106,7 @@ export function installWorkflowMock(d: Deps): {
       const t = d.byId(it.threadId);
       if (!t) throw { code: "not-found", message: "That conversation is gone" };
       const prev = snoozes.get(it.threadId);
-      const s: Snz = { id: prev?.id ?? `snz-${++seq}`, accountId: it.accountId, threadId: it.threadId, until: at, createdAt: nowSec() };
+      const s: Snz = { id: prev?.id ?? `snz-${++seq}`, accountId: it.accountId, threadId: it.threadId, until: at, createdAt: nowSec(), ifNoReply: true };
       clearTimeout(prev?.timer);
       snoozes.set(it.threadId, s);
       t.role = "archive"; // SNZ-2: moved out of the inbox on the server
@@ -160,7 +161,13 @@ export function installWorkflowMock(d: Deps): {
       })
       .sort((a, b) => a.until - b.until);
   });
-  const returned = new Map<string, { accountId: string; threadId: string; returnedAt: number; reason: string }>();
+  type Returned = { accountId: string; threadId: string; returnedAt: number; reason: string; sentAt?: number; regardless?: boolean; sentByMe?: boolean };
+  const returned = new Map<string, Returned>();
+  const returnedDrop = (ids: string[]) =>
+    ids.flatMap((id) => {
+      const r = returned.get(id);
+      return r && returned.delete(id) ? [r] : [];
+    });
   d.register("snooze_returned_list", async () => [...returned.values()]);
   d.register("snooze_returned_clear", async ({ threadIds }) => {
     for (const id of (threadIds ?? []) as string[]) returned.delete(id);
@@ -179,7 +186,8 @@ export function installWorkflowMock(d: Deps): {
       t.row.lastMessageAt = nowSec();
       d.moveToTop(t);
     }
-    const item = { accountId: f.accountId, threadId, returnedAt: nowSec(), reason: "followUp", sentAt: f.sentAt ?? f.createdAt };
+    // "No reply · sent …" only when it waited on a message the user sent (sentAt is null otherwise).
+    const item = { accountId: f.accountId, threadId, returnedAt: nowSec(), reason: "followUp", sentAt: f.sentAt ?? undefined, regardless: !f.cancelOnReply, sentByMe: f.sentAt != null };
     returned.set(threadId, item);
     d.invalidate();
     d.emit("snooze:returned", { threadIds: [threadId], items: [item] });
@@ -191,13 +199,13 @@ export function installWorkflowMock(d: Deps): {
     const ms = Math.max(0, f.due * 1000 - Date.now());
     if (ms < 2 ** 31 - 1) f.timer = setTimeout(() => fireFollowUp(f.threadId), ms);
   };
-  const putFollowUp = (f: Omit<MockFollowUp, "id" | "createdAt">) => {
+  const putFollowUp = (f: Omit<MockFollowUp, "id" | "createdAt">, quiet = false) => {
     const prev = followUps.get(f.threadId);
     if (prev) clearTimeout(prev.timer);
     const row = { ...f, id: `fu-${++seq}`, createdAt: nowSec() };
     followUps.set(f.threadId, row);
     armFollowUp(row);
-    d.emit("snooze:changed", {});
+    if (!quiet) d.emit("snooze:changed", {});
     return row;
   };
   const fuView = ({ timer: _t, ...f }: MockFollowUp & { timer?: unknown }) => f;
@@ -227,6 +235,164 @@ export function installWorkflowMock(d: Deps): {
     }
     d.emit("snooze:changed", {});
     return null;
+  });
+
+  // ── Remind me (docs/remind-me.md §6.1): one command over both kinds ────────
+  type Rem = { kind: "away" | "watch"; id: string; accountId: string; threadId: string; due: number; ifNoReply: boolean; createdAt: number; subject: string; participants: Participant[]; lastMessageAt: number; snippet: string; sentAt?: number | null };
+  const awayView = (s: Snz): Rem => {
+    const t = d.byId(s.threadId);
+    return { kind: "away", id: s.id, accountId: s.accountId, threadId: s.threadId, due: s.until, ifNoReply: s.ifNoReply, createdAt: s.createdAt, subject: t?.row.subject ?? "", participants: t?.row.participants ?? [], lastMessageAt: t?.row.lastMessageAt ?? 0, snippet: t?.row.snippet ?? "" };
+  };
+  const watchView = (f: MockFollowUp): Rem => {
+    const t = d.byId(f.threadId);
+    return { kind: "watch", id: f.id, accountId: f.accountId, threadId: f.threadId, due: f.due, ifNoReply: f.cancelOnReply, createdAt: f.createdAt, subject: f.subject || t?.row.subject || "", participants: t?.row.participants ?? f.recipients, lastMessageAt: t?.row.lastMessageAt ?? 0, snippet: t?.row.snippet ?? "", sentAt: f.sentAt };
+  };
+  const dropFollowUp = (id: string) => {
+    const f = followUps.get(id);
+    if (!f) return null;
+    clearTimeout(f.timer);
+    followUps.delete(id);
+    return f;
+  };
+  const checkDue = (due: unknown) => {
+    const at = Number(due);
+    if (!(at > nowSec())) throw { code: "invalid", message: "pick a time in the future" };
+    if (at - nowSec() > 365 * 86400) throw { code: "invalid", message: "a reminder must be within 365 days" };
+    return at;
+  };
+  d.register("remind_set", async ({ items, due, ifNoReply }) => {
+    await d.latency(2, 8);
+    const at = checkDue(due);
+    const mode = ifNoReply !== false;
+    const list = (items ?? []) as { accountId: string; threadId: string }[];
+    for (const it of list) if (!d.byId(it.threadId)) throw { code: "not-found", message: `thread ${it.threadId}` };
+    const reminders: Rem[] = [];
+    const replaced: Rem[] = [];
+    const moved: string[] = [];
+    for (const it of list) {
+      const t = d.byId(it.threadId)!;
+      const s = snoozes.get(it.threadId);
+      if (s) {
+        // Already away: time and mode change in place.
+        replaced.push(awayView(s));
+        const f = dropFollowUp(it.threadId);
+        if (f) replaced.push(watchView(f));
+        s.until = at;
+        s.ifNoReply = mode;
+        arm(s);
+        reminders.push(awayView(s));
+      } else if (t.role === "inbox") {
+        const f = dropFollowUp(it.threadId);
+        if (f) replaced.push(watchView(f));
+        const n: Snz = { id: `snz-${++seq}`, accountId: it.accountId, threadId: it.threadId, until: at, createdAt: nowSec(), ifNoReply: mode };
+        snoozes.set(it.threadId, n);
+        t.role = "archive"; // out of the inbox on the server
+        arm(n);
+        moved.push(it.threadId);
+        reminders.push(awayView(n));
+      } else {
+        const f = followUps.get(it.threadId);
+        if (f) replaced.push(watchView(f));
+        // The baseline is my latest message; a conversation I never wrote in has none.
+        const mine = new Set(d.accounts().map((a) => a.email.toLowerCase()));
+        const sentByMe = t.senders.some((p) => mine.has(p.email.toLowerCase()));
+        const row = putFollowUp({ accountId: it.accountId, threadId: it.threadId, due: at, subject: t.row.subject, cancelOnReply: mode, sentAt: sentByMe ? t.row.lastMessageAt : null, recipients: t.row.participants }, true);
+        reminders.push(watchView(row));
+      }
+    }
+    const cleared = returnedDrop(list.map((i) => i.threadId));
+    d.invalidate();
+    d.emit("snooze:changed", {});
+    // The server move lands a little later, like the engine's Task round trip.
+    if (moved.length) setTimeout(() => changed(list[0].accountId, moved), 250);
+    return { reminders, replaced, returned: cleared };
+  });
+  d.register("remind_edit", async ({ threadId, due, ifNoReply }) => {
+    await d.latency(2, 6);
+    const at = checkDue(due);
+    const id = String(threadId);
+    const s = snoozes.get(id);
+    if (s) {
+      s.until = at;
+      s.ifNoReply = ifNoReply !== false;
+      arm(s);
+      d.emit("snooze:changed", {});
+      return awayView(s);
+    }
+    const f = followUps.get(id);
+    if (!f) throw { code: "not-found", message: `reminder for ${id}` };
+    f.due = at;
+    f.cancelOnReply = ifNoReply !== false;
+    armFollowUp(f);
+    d.emit("snooze:changed", {});
+    return watchView(f);
+  });
+  const backToInbox = (id: string) => {
+    const s = snoozes.get(id);
+    if (!s) return null;
+    clearTimeout(s.timer);
+    snoozes.delete(id);
+    const t = d.byId(id);
+    if (t) t.role = "inbox";
+    return s;
+  };
+  d.register("remind_cancel", async ({ threadIds }) => {
+    await d.latency(2, 6);
+    const ids = (threadIds ?? []) as string[];
+    const out: Rem[] = [];
+    for (const id of ids) {
+      const s = backToInbox(id);
+      if (s) out.push(awayView(s));
+      const f = dropFollowUp(id);
+      if (f) out.push(watchView(f));
+    }
+    d.invalidate();
+    d.emit("snooze:changed", {});
+    if (ids.length) changed(d.byId(ids[0])?.row.accountId ?? "", ids);
+    return out;
+  });
+  d.register("remind_restore", async ({ threadIds, previous, returned: marks }) => {
+    await d.latency(2, 6);
+    const ids = (threadIds ?? []) as string[];
+    const prev = (previous ?? []) as Rem[];
+    for (const id of ids) {
+      const before = prev.filter((p) => p.threadId === id);
+      const s = snoozes.get(id);
+      const away = before.find((p) => p.kind === "away" && s && p.id === s.id);
+      const removed = !s ? before.find((p) => p.kind === "away") : undefined;
+      if (s && away) {
+        s.until = away.due;
+        s.ifNoReply = away.ifNoReply;
+        arm(s);
+      } else if (removed) {
+        // Remove undone: the snooze is active again and the conversation leaves the inbox.
+        const n: Snz = { id: removed.id, accountId: removed.accountId, threadId: id, until: removed.due, createdAt: removed.createdAt, ifNoReply: removed.ifNoReply };
+        snoozes.set(id, n);
+        const t = d.byId(id);
+        if (t) t.role = "archive";
+        arm(n);
+      } else backToInbox(id);
+      dropFollowUp(id);
+      for (const p of before.filter((x) => x.kind === "watch")) {
+        const row = { id: p.id, accountId: p.accountId, threadId: id, due: p.due, createdAt: p.createdAt, subject: p.subject, cancelOnReply: p.ifNoReply, sentAt: p.sentAt ?? null, recipients: p.participants };
+        followUps.set(id, row);
+        armFollowUp(row);
+      }
+    }
+    for (const m of (marks ?? []) as Returned[]) returned.set(m.threadId, m);
+    d.invalidate();
+    d.emit("snooze:changed", {});
+    if (ids.length) changed(d.byId(ids[0])?.row.accountId ?? "", ids);
+    return null;
+  });
+  d.register("reminders_list", async () => {
+    await d.latency(1, 5);
+    const m = new Map<string, Rem>();
+    for (const r of [...[...snoozes.values()].map(awayView), ...[...followUps.values()].map(watchView)]) {
+      const cur = m.get(r.threadId);
+      if (!cur || r.due < cur.due) m.set(r.threadId, r);
+    }
+    return [...m.values()].sort((a, b) => a.due - b.due || a.threadId.localeCompare(b.threadId));
   });
 
   // ── splits ─────────────────────────────────────────────────────────
@@ -356,6 +522,30 @@ export function installWorkflowMock(d: Deps): {
     const hits = inboxThreads().filter((t) => matches(rules as SplitRule, t, me));
     return { count: hits.length, sample: hits.slice(0, 20).map((t) => ({ ...t.row })) };
   });
+
+  // ?reminders=N: N reminders at start, half away (from the inbox), half watched (elsewhere),
+  // an hour apart from an hour from now (bench ui.reminders_view_open; e2e).
+  const seedN = Number(d.params.get("reminders") ?? 0);
+  if (seedN > 0) {
+    const t0 = nowSec();
+    let away = 0;
+    let watch = 0;
+    for (const t of d.threads()) {
+      if (away + watch >= seedN) break;
+      const due = t0 + 3600 * (1 + away + watch);
+      if (t.role === "inbox" && away < Math.ceil(seedN / 2)) {
+        const n: Snz = { id: `snz-${++seq}`, accountId: t.row.accountId, threadId: t.row.id, until: due, createdAt: t0, ifNoReply: true };
+        snoozes.set(t.row.id, n);
+        t.role = "archive";
+        arm(n);
+        away++;
+      } else if (t.role !== "inbox" && t.role !== "trash" && t.role !== "spam" && watch < Math.floor(seedN / 2)) {
+        putFollowUp({ accountId: t.row.accountId, threadId: t.row.id, due, subject: t.row.subject, cancelOnReply: watch % 3 !== 0, sentAt: t.row.lastMessageAt, recipients: t.row.participants }, true);
+        watch++;
+      }
+    }
+    d.invalidate();
+  }
 
   return {
     wakeSnoozes: () => wake([...snoozes.keys()]),

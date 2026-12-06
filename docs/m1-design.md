@@ -2329,6 +2329,10 @@ AppDb: lib.rs opens one `Arc<AppDb>` at startup and the split engine shares it. 
 
 ## Workflow (M4): snooze, follow-up, late sends, menu-bar helper
 
+> Since `remind-unify` the user sees one feature, **Remind me**, over both mechanisms below;
+> its contract (UI, `remind_*` commands, App-DB v10) is docs/remind-me.md. The backend rules
+> here stay true except where that document says otherwise.
+
 `src-tauri/src/snooze/` (PRD SNZ-1..6, SND-2..5), `src-tauri/src/tray/` (SND-4, NAV-7), plus
 small additions to compose (`followUpDays`, SND-5, send now / reschedule) and db (inbox pins).
 
@@ -2479,6 +2483,9 @@ compose's pass with `next_due_at` ordering, late-send threshold and its resoluti
 label test.
 
 ## Send later and Remind (0.2.11): natural-language times, reliability
+
+> The user-facing Remind parts (`H` choosing Remind over Snooze, two pickers, two words) are
+> superseded by docs/remind-me.md.
 
 Spec: owner request "reliable send-later and remind-me-if-no-reply, natural-language scheduling".
 
@@ -2844,7 +2851,7 @@ app start in Shell and asking `image_trust_info().ready` once to catch a build t
 first, runs `threadCache.refreshImagePolicy`),
 `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
-cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
+cancelled), `file_preview(items, index, token) → bool` (Quick Look over a set, toggle; docs/attachments.md), `file_preview_close()`, `file_open(fileId, confirmed) → {needsConfirm, filename}`, `file_save_to(fileIds) → {folder, folderName, paths, failed}`, `file_reveal(path)`, `file_data_url(fileId) → data: URL`,
 `unsubscribe_info(messageId)`, `unsubscribe_one_click(messageId) → HTTP status`,
 `thread_mute(accountId, threadIds, muted) → MutedThread[]`, `muted_list`, `snippets_list`,
 `snippets_save(snippets)`. Event `file:progress {fileId, phase: downloading|ready|error, path, error}`.
@@ -3695,3 +3702,11 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   hidden list's cursor row.
 - **Benches**: `focus.queue_first` / `focus.queue_page` (Rust, 100k fixture), `ui.focus_decide`
   / `ui.focus_skip` (bench/ui).
+
+## Reading pane (docs/reading-pane.md)
+
+The optional three-column layout and ⌘B are specified in docs/reading-pane.md (the contract):
+`openId` (thread context, owns the keyboard) vs `paneId` (what the pane shows), the follow rules
+in `src/features/thread/paneFollow.ts`, ThreadView `keyScope`, mark-as-read dwell
+(`reading.paneMarkReadAfter`), the narrow-window fallback (`paneFits`, `clampListWidth` in
+`src/features/settings/layout.ts`) and the `ui.pane_*` budgets.

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { presets } from "../../lib/when";
 import { parseWhen } from "../../lib/when";
-import { dueBucket, dueLabel, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix, whenPickerKey } from "./model";
+import { dueBucket, dueLabel, nextSnoozed, pickerChoice, reminderDueTip, reminderRemovedText, reminderSetText, remindPickerKey, remindTitle, toUnix, whenPickerKey } from "./model";
+import { RemindStore } from "./remindStore";
+import type { ReminderItem } from "./api";
 import { agoText, autoRemind, isRelativeInput, MAX_REMIND_SECS, noReplyText, remindChipText, remindConflictReason, remindConflicts, remindDue, remindFrom, remindFromDraft, remindOptions, remindToastText, remindValidator } from "./remind";
 import { SnoozeStore } from "./store";
 import { installWorkflowMock, type MockThreadLike } from "./mockWorkflow";
@@ -79,17 +81,57 @@ describe("snoozed view model (SNZ-6)", () => {
     expect(dueBucket(at(5, 8), NOW)).toBe("This week");
     expect(dueBucket(at(20, 8), NOW)).toBe("Later");
   });
-  it("sorts soonest first, stable by thread", () => {
-    const s = sortSnoozes([
-      { id: "a", accountId: "x", threadId: "t2", until: 20 },
-      { id: "b", accountId: "x", threadId: "t1", until: 20 },
-      { id: "c", accountId: "x", threadId: "t3", until: 10 },
-    ]);
-    expect(s.map((x) => x.id)).toEqual(["c", "b", "a"]);
+  it("Remind me copy (docs/remind-me.md §7)", () => {
+    expect(remindTitle(1)).toBe("Remind me");
+    expect(remindTitle(3)).toBe("Remind me about 3 conversations");
+    expect(remindTitle(1200)).toBe("Remind me about 1,200 conversations");
+    expect(remindTitle(1, true)).toBe("Change reminder");
+    expect(reminderSetText(1, "Tue 8 Dec, 09:00", true)).toBe("Reminder Tue 8 Dec, 09:00 · if no reply");
+    expect(reminderSetText(3, "Tue 8 Dec, 09:00", false)).toBe("3 reminders Tue 8 Dec, 09:00 · regardless");
+    expect(reminderSetText(1, "Tue 8 Dec, 09:00", true, true)).toBe("Reminder Tue 8 Dec, 09:00 · off your Think later pile");
+    expect(reminderRemovedText(1)).toBe("Reminder removed");
+    expect(reminderRemovedText(3)).toBe("3 reminders removed");
+    expect(reminderRemovedText(1, true)).toBe("Reminder removed · back in your Inbox");
+    expect(reminderDueTip("Tue 8 Dec, 09:00", true)).toBe("Back in your Inbox Tue 8 Dec, 09:00, unless someone writes first");
+    expect(reminderDueTip("Tue 8 Dec, 09:00", false)).toBe("Back in your Inbox Tue 8 Dec, 09:00, even if someone writes first");
   });
-  it("toast text", () => {
-    expect(snoozedText(1, "Mon 9:00 AM")).toBe("Snoozed until Mon 9:00 AM");
-    expect(snoozedText(3, "Mon 9:00 AM")).toBe("Snoozed 3 until Mon 9:00 AM");
+});
+
+describe("Remind me picker keys (docs/remind-me.md §3)", () => {
+  const toggles = ["mod+shift+h", "mod+alt+r"];
+  it("Tab switches the mode, ⇧Tab goes to the options row", () => {
+    expect(remindPickerKey({ key: "Tab" }, "tab", toggles)).toBe("toggle");
+    expect(remindPickerKey({ key: "Tab", shiftKey: true }, "shift+tab", toggles)).toBe("options");
+  });
+  it("⌘⇧H and ⌥⌘R (composer.remind's keys) switch it too; other keys are the field's", () => {
+    expect(remindPickerKey({ key: "h", metaKey: true, shiftKey: true }, "mod+shift+h", toggles)).toBe("toggle");
+    expect(remindPickerKey({ key: "r", metaKey: true, altKey: true }, "mod+alt+r", toggles)).toBe("toggle");
+    expect(remindPickerKey({ key: "h" }, "h", toggles)).toBeNull();
+    expect(remindPickerKey({ key: "Tab", metaKey: true }, "mod+tab", toggles)).toBeNull();
+  });
+  it("nothing during an IME composition (Tab may pick a candidate)", () => {
+    expect(remindPickerKey({ key: "Tab", isComposing: true }, "tab", toggles)).toBeNull();
+    expect(remindPickerKey({ key: "Process", keyCode: 229 }, null, toggles)).toBeNull();
+  });
+});
+
+describe("RemindStore: one row per conversation", () => {
+  const r = (threadId: string, due: number, kind: "away" | "watch" = "away"): ReminderItem => ({ kind, id: `${kind}-${threadId}-${due}`, accountId: "a", threadId, due, ifNoReply: true, createdAt: 0 });
+  const fake = (rows: ReminderItem[]) => ({ remindersList: async () => rows, onSnoozeChanged: async () => () => {}, onSnoozeReturned: async () => () => {} });
+  it("keeps the sooner of two for one thread, soonest first", async () => {
+    const st = new RemindStore(fake([r("t2", 20), r("t1", 30, "away"), r("t1", 10, "watch"), r("t3", 5)]) as never);
+    await st.refresh();
+    expect(st.list().map((x) => `${x.threadId}:${x.due}`)).toEqual(["t3:5", "t1:10", "t2:20"]);
+    expect(st.get("t1")?.kind).toBe("watch");
+  });
+  it("an optimistic change wins over a list asked for before it", async () => {
+    let release!: (v: ReminderItem[]) => void;
+    const st = new RemindStore({ remindersList: () => new Promise<ReminderItem[]>((res) => (release = res)), onSnoozeChanged: async () => () => {}, onSnoozeReturned: async () => () => {} } as never);
+    const p = st.refresh();
+    st.put(r("t9", 99));
+    release([]);
+    await p;
+    expect(st.get("t9")?.due).toBe(99);
   });
 });
 
@@ -233,8 +275,70 @@ describe("workflow mock", () => {
     expect(m.events.find(([e]) => e === "snooze:returned")?.[1]).toMatchObject({ threadIds: ["t1"] });
   });
 
+  it("remind_set: an inbox conversation goes away, the rest are watched; one per thread; restore", async () => {
+    const m = setup();
+    m.threads[1].role = "archive";
+    const due = Math.floor(Date.now() / 1000) + 3600;
+    const r = (await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }, { accountId: "a1", threadId: "t2" }], due, ifNoReply: true })) as { reminders: ReminderItem[]; replaced: ReminderItem[] };
+    expect(r.reminders.map((x) => x.kind)).toEqual(["away", "watch"]);
+    expect(m.threads[0].role).not.toBe("inbox");
+    expect(m.threads[1].role).toBe("archive");
+    // Again on the away one: in place, replaced = how it was.
+    const again = (await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }], due: due + 60, ifNoReply: false })) as { reminders: ReminderItem[]; replaced: ReminderItem[] };
+    expect(again.reminders[0]).toMatchObject({ kind: "away", id: r.reminders[0].id, due: due + 60, ifNoReply: false });
+    expect(again.replaced[0]).toMatchObject({ due, ifNoReply: true });
+    await m.call("remind_restore", { threadIds: ["t1"], previous: again.replaced });
+    const list = (await m.call("reminders_list")) as ReminderItem[];
+    expect(list.map((x) => `${x.threadId}:${x.kind}:${x.due}`)).toEqual([`t1:away:${due}`, `t2:watch:${due}`]);
+    // Remove: the away one is back in the inbox.
+    const gone = (await m.call("remind_cancel", { threadIds: ["t1", "t2"] })) as ReminderItem[];
+    expect(gone).toHaveLength(2);
+    expect(m.threads[0].role).toBe("inbox");
+    expect(await m.call("reminders_list")).toEqual([]);
+  });
+
+  it("a reminder on mail I only received fires as 'Reminder', not 'No reply · sent …'", async () => {
+    const m = setup();
+    m.threads[1].role = "archive";
+    m.threads[0].role = "archive";
+    m.threads[0].senders.push({ name: "Me", email: "me@northwind.dev" });
+    const due = Math.floor(Date.now() / 1000) + 3600;
+    const r = (await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }, { accountId: "a1", threadId: "t2" }], due, ifNoReply: true })) as { reminders: ReminderItem[] };
+    expect(r.reminders.map((x) => x.sentAt ?? null)).toEqual([1, null]);
+    m.wf.fireFollowUps();
+    const items = m.events.filter(([e]) => e === "snooze:returned").flatMap(([, p]) => (p as { items: { threadId: string; sentByMe: boolean }[] }).items);
+    expect(Object.fromEntries(items.map((i) => [i.threadId, i.sentByMe]))).toEqual({ t1: true, t2: false });
+  });
+
+  it("remind_restore after Remove puts an away reminder back (out of the inbox again) and a watched one at its time", async () => {
+    const m = setup();
+    m.threads[1].role = "archive";
+    const due = Math.floor(Date.now() / 1000) + 3600;
+    await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }, { accountId: "a1", threadId: "t2" }], due, ifNoReply: false });
+    const gone = (await m.call("remind_cancel", { threadIds: ["t1", "t2"] })) as ReminderItem[];
+    expect(m.threads[0].role).toBe("inbox");
+    await m.call("remind_restore", { threadIds: ["t1", "t2"], previous: gone });
+    expect(m.threads[0].role).not.toBe("inbox");
+    const list = (await m.call("reminders_list")) as ReminderItem[];
+    expect(list.map((x) => `${x.threadId}:${x.kind}:${x.due}:${x.ifNoReply}`)).toEqual([`t1:away:${due}:false`, `t2:watch:${due}:false`]);
+  });
+
+  it("remind_set returns the markers it cleared; remind_restore puts them back", async () => {
+    const m = setup();
+    const due = Math.floor(Date.now() / 1000) + 3600;
+    await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }], due, ifNoReply: true });
+    m.wf.wakeSnoozes();
+    expect(await m.call("snooze_returned_list")).toHaveLength(1);
+    const r = (await m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }], due, ifNoReply: true })) as { replaced: ReminderItem[]; returned: unknown[] };
+    expect(r.returned).toHaveLength(1);
+    expect(await m.call("snooze_returned_list")).toHaveLength(0);
+    await m.call("remind_restore", { threadIds: ["t1"], previous: r.replaced, returned: r.returned });
+    expect(await m.call("snooze_returned_list")).toHaveLength(1);
+  });
+
   it("refuses a past time", async () => {
     const m = setup();
+    await expect(m.call("remind_set", { items: [{ accountId: "a1", threadId: "t1" }], due: 10 })).rejects.toMatchObject({ code: "invalid" });
     await expect(m.call("snooze_set", { items: [{ accountId: "a1", threadId: "t1" }], until: 10 })).rejects.toMatchObject({ code: "invalid" });
   });
 

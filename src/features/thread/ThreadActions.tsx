@@ -7,7 +7,7 @@ import type { MouseEvent, ReactNode } from "react";
 import type { MessageView, Participant } from "../../lib/api";
 import { displayKeys, keymap } from "../../lib/keys";
 import { IconCheck, IconFolder, IconForward, IconReply, IconReplyAll, IconStar, IconTrash } from "../../app/icons";
-import { IconSnooze } from "../snooze/icons";
+import { IconBell } from "../snooze/icons";
 
 /** After a mouse click, hand the keyboard back to the page so the shortcuts keep working. A
  *  button pressed from the keyboard (reached with Tab, Enter/Space: see activatesFocusedControl
@@ -40,13 +40,13 @@ export const manyOn = (m: Pick<MessageView, "from" | "to" | "cc">, mine: Set<str
 
 const TRIAGE: { id: string; title: string; icon: (starred: boolean) => ReactNode; label: string }[] = [
   { id: "triage.archive", title: "Mark done", label: "Done", icon: () => <IconCheck size={15} /> },
-  { id: "snooze.open", title: "Snooze", label: "Snooze", icon: () => <IconSnooze size={15} /> },
+  { id: "snooze.open", title: "Remind me", label: "Remind me", icon: () => <IconBell size={15} /> },
   { id: "triage.move", title: "Move or label", label: "Move", icon: () => <IconFolder size={15} /> },
   { id: "triage.star", title: "Star", label: "Star", icon: (s) => <IconStar size={15} filled={s} /> },
   { id: "triage.trash", title: "Trash", label: "Trash", icon: () => <IconTrash size={15} /> },
 ];
 
-/** The conversation header's triage row: Done, Snooze, Move, Star, Trash. */
+/** The conversation header's triage row: Done, Remind me, Move, Star, Trash. */
 export function ThreadActionBar({ starred }: { starred: boolean }) {
   return (
     <div className="tv-actions" role="toolbar" aria-label="Conversation actions">
@@ -131,8 +131,11 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
 /** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it.
  *  `target` false: the keys act on another message (the current one, ⌥↑ / ⌥↓): these buttons
  *  still answer the newest message, without showing keys that would do something else. */
-export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean }) {
+export function ReplyBar({ m, threadId, mine, target = true, preview = false }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean; preview?: boolean }) {
   const kinds = replyKinds(m, mine);
+  // Beside the list (reading pane, list region) ↵ moves into the conversation, never replies: Reply
+  // all shows no key there. R and F still reply from the list.
+  const keyed = (k: ReplyKind) => target && !(preview && k === "replyAll");
   return (
     <div className="tv-replybar" role="group" aria-label="Reply">
       {kinds.map((k, i) => {
@@ -144,15 +147,17 @@ export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView;
             className={`tv-reply${i === 0 ? " tv-reply--primary" : ""}`}
             data-reply={k}
             data-tip={REPLY_TITLE[k]}
-            data-cmd={target ? REPLY_COMMAND[k] : undefined}
+            data-cmd={keyed(k) ? REPLY_COMMAND[k] : undefined}
             onClick={(e) => {
               releaseAfterClick(e);
+              // Reply all from the preview is a click (no key): the command runs (it targets the
+              // pane's conversation once the click moved the keyboard there).
               startReply(k, threadId, m.id, target);
             }}
           >
             {REPLY_ICON[k](14)}
             <span>{REPLY_TITLE[k]}</span>
-            {key && target && <kbd>{displayKeys(key).join(" ")}</kbd>}
+            {key && keyed(k) && <kbd>{displayKeys(key).join(" ")}</kbd>}
           </button>
         );
       })}

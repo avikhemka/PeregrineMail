@@ -36,67 +36,86 @@ async function collapsedIs(app, want, what) {
 /** What else a stray toggle could disturb. */
 const view = (s) => ({ title: s.title, thread: s.thread?.id ?? null, dialogs: s.dialogs, cursor: s.cursor?.id ?? null, search: s.search?.value ?? null, composer: s.composer?.title ?? null });
 
-async function inertHere(app, what) {
+async function inertHere(app, what, K = "mod+backslash", N = "⌘\\") {
   const before = await sb(app);
   const s0 = await app.state();
-  await app.press("mod+backslash");
+  await app.press(K);
   await sleep(300);
   const after = await sb(app);
-  assert.equal(after.collapsed, before.collapsed, `⌘\\ ${what} toggled the sidebar`);
-  assert.equal(after.width, before.width, `⌘\\ ${what} changed the sidebar width`);
-  assert.deepEqual(view(await app.state()), view(s0), `⌘\\ ${what} changed the view`);
+  assert.equal(after.collapsed, before.collapsed, `${N} ${what} toggled the sidebar`);
+  assert.equal(after.width, before.width, `${N} ${what} changed the sidebar width`);
+  assert.deepEqual(view(await app.state()), view(s0), `${N} ${what} changed the view`);
 }
 
-test("⌘\\ in the list collapses the sidebar to the icon rail and back; the list keeps its cursor and widens", { covers: ["layout.toggleSidebar@list"] }, async (app) => {
-  await app.press("j", "j");
-  const s0 = await app.until((x) => x.cursor?.index === 2, "cursor on row 2");
-  const open = await collapsedIs(app, false, "at start");
-  assert.equal(open.toggle, "Collapse sidebar");
-  await app.press("mod+backslash");
-  const rail = await collapsedIs(app, true, "after ⌘\\");
-  assert.equal(rail.toggle, "Expand sidebar");
-  assert.ok(rail.main > open.main + 100, `the main sheet widened (${open.main} → ${rail.main})`);
-  assert.ok(Math.abs(rail.list - (rail.main - 2)) <= 2, `the list re-measured to the sheet (${rail.list} vs ${rail.main})`);
-  let s = await app.state();
-  assert.equal(s.cursor?.id, s0.cursor.id, "cursor unchanged");
-  assert.ok(s.rows.length >= 10, "rows still rendered");
-  await app.press("j");
-  s = await app.until((x) => x.cursor?.index === 3, "J still moves the cursor");
-  await app.press("mod+backslash");
-  const back = await collapsedIs(app, false, "after ⌘\\ again");
-  assert.equal(back.main, open.main, "back to the original width");
-});
+// ⌘B (the usual sidebar key) and ⌘\ (kept as an alias): every case runs with each.
+const CHORDS = [["mod+b", "⌘B"], ["mod+backslash", "⌘\\"]];
 
-test("⌘\\ in a conversation toggles the rail; the conversation stays open and re-measures", { covers: ["layout.toggleSidebar@thread"] }, async (app) => {
-  const t = await app.openThread();
-  const before = await sb(app);
-  await app.press("mod+backslash");
-  const rail = await collapsedIs(app, true, "in a conversation");
-  assert.ok(rail.article > before.article + 100, `the conversation widened (${before.article} → ${rail.article})`);
-  let s = await app.state();
-  assert.equal(s.thread?.id, t.thread.id, "same conversation open");
-  await app.press("j");
-  await app.until((x) => x.thread && x.thread.id !== t.thread.id, "J opens the next conversation on the rail");
-  await app.press("mod+backslash");
-  await collapsedIs(app, false, "in a conversation, again");
-  s = await app.state();
-  assert.ok(s.thread, "still in a conversation");
-});
+for (const [K, N] of CHORDS) {
+  test(`${N} in the list collapses the sidebar to the icon rail and back; the list keeps its cursor and widens`, { covers: ["layout.toggleSidebar@list"] }, async (app) => {
+    await app.press("j", "j");
+    const s0 = await app.until((x) => x.cursor?.index === 2, "cursor on row 2");
+    const open = await collapsedIs(app, false, "at start");
+    assert.equal(open.toggle, "Collapse sidebar");
+    await app.press(K);
+    const rail = await collapsedIs(app, true, `after ${N}`);
+    assert.equal(rail.toggle, "Expand sidebar");
+    assert.ok(rail.main > open.main + 100, `the main sheet widened (${open.main} → ${rail.main})`);
+    assert.ok(Math.abs(rail.list - (rail.main - 2)) <= 2, `the list re-measured to the sheet (${rail.list} vs ${rail.main})`);
+    let s = await app.state();
+    assert.equal(s.cursor?.id, s0.cursor.id, "cursor unchanged");
+    assert.ok(s.rows.length >= 10, "rows still rendered");
+    await app.press("j");
+    s = await app.until((x) => x.cursor?.index === 3, "J still moves the cursor");
+    await app.press(K);
+    const back = await collapsedIs(app, false, `after ${N} again`);
+    assert.equal(back.main, open.main, "back to the original width");
+  });
 
-test("⌘\\ over search results toggles the rail; the results and the query stay", { covers: ["layout.toggleSidebar@search"] }, async (app) => {
-  const word = (await app.state()).rows[0].subject.split(/\W+/).find((w) => w.length > 3);
-  await app.press("/");
-  await app.until((x) => x.search?.focused, "search field focused");
-  await app.type(word);
-  await app.press("enter");
-  const s0 = await app.until((x) => x.search && !x.search.focused && x.rows.length, "results, focus out of the field");
-  await app.press("mod+backslash");
-  await collapsedIs(app, true, "over search results");
-  const s = await app.state();
-  assert.equal(s.search?.value, word, "query kept");
-  assert.deepEqual(s.rows.map((r) => r.id), s0.rows.map((r) => r.id), "same results");
-  await app.press("mod+backslash");
-  await collapsedIs(app, false, "over search results, again");
+  test(`${N} in a conversation toggles the rail; the conversation stays open and re-measures`, { covers: ["layout.toggleSidebar@thread"] }, async (app) => {
+    const t = await app.openThread();
+    const before = await sb(app);
+    await app.press(K);
+    const rail = await collapsedIs(app, true, "in a conversation");
+    assert.ok(rail.article > before.article + 100, `the conversation widened (${before.article} → ${rail.article})`);
+    let s = await app.state();
+    assert.equal(s.thread?.id, t.thread.id, "same conversation open");
+    await app.press("j");
+    await app.until((x) => x.thread && x.thread.id !== t.thread.id, "J opens the next conversation on the rail");
+    await app.press(K);
+    await collapsedIs(app, false, "in a conversation, again");
+    s = await app.state();
+    assert.ok(s.thread, "still in a conversation");
+  });
+
+  test(`${N} over search results toggles the rail; the results and the query stay`, { covers: ["layout.toggleSidebar@search"] }, async (app) => {
+    const word = (await app.state()).rows[0].subject.split(/\W+/).find((w) => w.length > 3);
+    await app.press("/");
+    await app.until((x) => x.search?.focused, "search field focused");
+    await app.type(word);
+    await app.press("enter");
+    const s0 = await app.until((x) => x.search && !x.search.focused && x.rows.length, "results, focus out of the field");
+    await app.press(K);
+    await collapsedIs(app, true, "over search results");
+    const s = await app.state();
+    assert.equal(s.search?.value, word, "query kept");
+    assert.deepEqual(s.rows.map((r) => r.id), s0.rows.map((r) => r.id), "same results");
+    await app.press(K);
+    await collapsedIs(app, false, "over search results, again");
+  });
+}
+
+test("⌘B after a click into a message (Single layout): focus comes back to the app and the sidebar toggles", { covers: ["layout.toggleSidebar@thread"] }, async (app) => {
+  await app.openThread();
+  const FRAME = "article.tv .tv-msgs:not(.tv-prerender) .msg--open .mail-frame iframe";
+  await app.page.waitForSelector(FRAME, { timeout: 4000 });
+  const frame = app.page.frameLocator(FRAME).last();
+  await frame.locator("#pg-root").waitFor({ timeout: 4000 });
+  await frame.locator("#pg-root p:not(:has(a)), #pg-root div:not(:has(*))").first().click({ position: { x: 4, y: 4 } });
+  await app.page.waitForFunction(() => !(document.activeElement instanceof HTMLIFrameElement), null, { timeout: 2000 });
+  await app.press("mod+b");
+  await collapsedIs(app, true, "⌘B after a click in the message");
+  await app.press("mod+b");
+  await collapsedIs(app, false, "⌘B again");
 });
 
 test('Palette "Toggle sidebar" collapses, and again expands', { covers: ["layout.toggleSidebar@palette"] }, async (app) => {
@@ -112,38 +131,49 @@ test('Palette "Toggle sidebar" collapses, and again expands', { covers: ["layout
   }
 });
 
-test("⌘\\ while typing in the search field does nothing (the field keeps focus and text)", { covers: ["layout.toggleSidebar@typing"] }, async (app) => {
-  await app.press("/");
-  await app.until((x) => x.search?.focused, "search field focused");
-  await app.type("abc");
-  await inertHere(app, "in the search field");
-  const s = await app.state();
-  assert.equal(s.search.value, "abc");
-  assert.ok(s.search.focused, "focus stays in the field");
-});
+for (const [K, N] of CHORDS) {
+  test(`${N} while typing in the search field does nothing (the field keeps focus and text)`, { covers: ["layout.toggleSidebar@typing"] }, async (app) => {
+    await app.press("/");
+    await app.until((x) => x.search?.focused, "search field focused");
+    await app.type("abc");
+    await inertHere(app, "in the search field", K, N);
+    const s = await app.state();
+    assert.equal(s.search.value, "abc");
+    assert.ok(s.search.focused, "focus stays in the field");
+  });
 
-test("⌘\\ in the composer body does nothing", { covers: ["layout.toggleSidebar@composer"] }, async (app) => {
-  await app.press("c");
-  await app.until((s) => s.composer?.focused, "composer open");
-  await app.page.click("section.composer .ed-body > div:first-child");
-  await app.until((s) => s.focus?.label === "Message", "focus in the body");
-  await inertHere(app, "in the composer");
-});
+  test(`${N} in the composer body leaves the sidebar alone${K === "mod+b" ? " (⌘B is bold there)" : ""}; in To and Subject it does nothing`, { covers: ["layout.toggleSidebar@composer"] }, async (app) => {
+    await app.press("c");
+    await app.until((s) => s.composer?.focused, "composer open");
+    await inertHere(app, "in To", K, N);
+    await app.page.click("section.composer #cmp-subject");
+    await app.until((s) => s.focus?.editable && /cf-subject/.test(s.focus?.cls ?? ""), "focus in Subject");
+    await inertHere(app, "in Subject", K, N);
+    await app.page.click("section.composer .ed-body > div:first-child");
+    await app.until((s) => s.focus?.label === "Message", "focus in the body");
+    await inertHere(app, "in the composer", K, N);
+    if (K === "mod+b") {
+      await app.type("x");
+      const bold = await app.eval(() => document.queryCommandState("bold") || !!document.querySelector("section.composer .ed-body b, section.composer .ed-body strong"));
+      assert.ok(bold, "⌘B made the body bold");
+    }
+  });
 
-test("⌘\\ over the shortcut sheet and over Settings does nothing", { covers: ["layout.toggleSidebar@sheet", "layout.toggleSidebar@settings"] }, async (app) => {
-  await app.press("?");
-  await app.until((s) => s.dialogs.includes("Keyboard shortcuts"), "sheet open");
-  await inertHere(app, "over the shortcut sheet");
-  await app.press("escape");
-  await app.until((s) => !s.dialogs.length, "sheet closed");
-  await app.press("mod+,");
-  await app.until((s) => s.dialogs.includes("Settings"), "Settings open");
-  await inertHere(app, "over Settings");
-  await app.press("escape");
-  await app.until((s) => !s.dialogs.length, "Settings closed");
-  await app.press("mod+backslash");
-  await collapsedIs(app, true, "after the modals closed");
-});
+  test(`${N} over the shortcut sheet and over Settings does nothing`, { covers: ["layout.toggleSidebar@sheet", "layout.toggleSidebar@settings"] }, async (app) => {
+    await app.press("?");
+    await app.until((s) => s.dialogs.includes("Keyboard shortcuts"), "sheet open");
+    await inertHere(app, "over the shortcut sheet", K, N);
+    await app.press("escape");
+    await app.until((s) => !s.dialogs.length, "sheet closed");
+    await app.press("mod+,");
+    await app.until((s) => s.dialogs.includes("Settings"), "Settings open");
+    await inertHere(app, "over Settings", K, N);
+    await app.press("escape");
+    await app.until((s) => !s.dialogs.length, "Settings closed");
+    await app.press(K);
+    await collapsedIs(app, true, "after the modals closed");
+  });
+}
 
 test("The choice survives a reload and is applied before the first paint (no expanded flash)", { covers: ["layout.toggleSidebar@list"] }, async (app) => {
   await app.press("mod+backslash");
@@ -284,47 +314,49 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   assert.ok(foot.fromBottom <= 60, `the toggle sits at the bottom (${foot.fromBottom} px up)`);
 });
 
-test("Narrow window: the rail is automatic and looks the same either way; ⌘\\ declines with a toast and keeps the setting", { covers: [] }, async (app) => {
-  await app.page.setViewportSize({ width: 800, height: 800 });
-  await app.settle(80);
-  const layout = () =>
-    app.eval((nav) => {
-      const n = document.querySelector(nav);
-      return {
-        toggle: getComputedStyle(n.querySelector(".sb-toggle")).display !== "none",
-        top: Math.round(n.querySelector(".sb-top").getBoundingClientRect().height),
-        first: Math.round(n.querySelector(".sb-item").getBoundingClientRect().top),
-        toast: [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | "),
-      };
-    }, NAV);
-  let s = await sb(app);
-  assert.ok(!s.collapsed && s.width <= 80, `auto rail at 800 px (${JSON.stringify(s)})`);
-  const before = await layout();
-  assert.equal(before.toggle, false, "no toggle on the automatic rail");
-  const mark = await app.eval((nav) => Math.round(document.querySelector(`${nav} .sb-foot-mark svg`).getBoundingClientRect().width), NAV);
-  assert.ok(mark > 10, `the static mark stands in for the toggle (${mark})`);
-  await app.press("mod+backslash");
-  await sleep(250);
-  s = await sb(app);
-  assert.equal(s.collapsed, false, "the setting did not flip in a narrow window");
-  const after = await layout();
-  assert.match(after.toast, /too narrow/, `a toast says why (${after.toast})`);
-  assert.equal(after.top, before.top, "the rail's top did not move");
-  assert.equal(after.first, before.first, "the rail icons did not shift");
-  // Collapsed by choice, then narrowed: the rail looks the same and the toggle still declines.
-  await app.page.setViewportSize({ width: 1280, height: 800 });
-  await app.press("mod+backslash");
-  await collapsedIs(app, true, "collapsed when wide");
-  await app.page.setViewportSize({ width: 800, height: 800 });
-  await app.settle(80);
-  const chosen = await layout();
-  assert.deepEqual({ toggle: chosen.toggle, top: chosen.top, first: chosen.first }, { toggle: false, top: before.top, first: before.first }, "chosen rail at 800 px looks like the automatic one");
-  await app.press("mod+backslash");
-  await sleep(250);
-  assert.equal((await sb(app)).collapsed, true, "still collapsed by choice");
-  await app.page.setViewportSize({ width: 1280, height: 800 });
-  await collapsedIs(app, true, "still collapsed when wide");
-});
+for (const [K, N] of CHORDS) {
+  test(`Narrow window: the rail is automatic and looks the same either way; ${N} declines with a toast and keeps the setting`, { covers: [] }, async (app) => {
+    await app.page.setViewportSize({ width: 800, height: 800 });
+    await app.settle(80);
+    const layout = () =>
+      app.eval((nav) => {
+        const n = document.querySelector(nav);
+        return {
+          toggle: getComputedStyle(n.querySelector(".sb-toggle")).display !== "none",
+          top: Math.round(n.querySelector(".sb-top").getBoundingClientRect().height),
+          first: Math.round(n.querySelector(".sb-item").getBoundingClientRect().top),
+          toast: [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | "),
+        };
+      }, NAV);
+    let s = await sb(app);
+    assert.ok(!s.collapsed && s.width <= 80, `auto rail at 800 px (${JSON.stringify(s)})`);
+    const before = await layout();
+    assert.equal(before.toggle, false, "no toggle on the automatic rail");
+    const mark = await app.eval((nav) => Math.round(document.querySelector(`${nav} .sb-foot-mark svg`).getBoundingClientRect().width), NAV);
+    assert.ok(mark > 10, `the static mark stands in for the toggle (${mark})`);
+    await app.press(K);
+    await sleep(250);
+    s = await sb(app);
+    assert.equal(s.collapsed, false, "the setting did not flip in a narrow window");
+    const after = await layout();
+    assert.match(after.toast, /too narrow/, `a toast says why (${after.toast})`);
+    assert.equal(after.top, before.top, "the rail's top did not move");
+    assert.equal(after.first, before.first, "the rail icons did not shift");
+    // Collapsed by choice, then narrowed: the rail looks the same and the toggle still declines.
+    await app.page.setViewportSize({ width: 1280, height: 800 });
+    await app.press(K);
+    await collapsedIs(app, true, "collapsed when wide");
+    await app.page.setViewportSize({ width: 800, height: 800 });
+    await app.settle(80);
+    const chosen = await layout();
+    assert.deepEqual({ toggle: chosen.toggle, top: chosen.top, first: chosen.first }, { toggle: false, top: before.top, first: before.first }, "chosen rail at 800 px looks like the automatic one");
+    await app.press(K);
+    await sleep(250);
+    assert.equal((await sb(app)).collapsed, true, "still collapsed by choice");
+    await app.page.setViewportSize({ width: 1280, height: 800 });
+    await collapsedIs(app, true, "still collapsed when wide");
+  });
+}
 
 // ── The redesign (docs/sidebar-redesign.md): footer brand, G hints, More, keys inside the nav,
 // Labels, accounts and rail flyouts. Every step waits for the UI to settle (CI is slow).

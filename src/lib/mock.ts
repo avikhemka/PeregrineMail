@@ -20,6 +20,17 @@
 //   ?firstsync=1      add an account in its first sync: no mail yet, headers held at 60%
 //   ?labels=300       300 more labels per account, partly shared (big Labels tree; UI bench)
 //   ?findthread=1     a long, read conversation on top of the Inbox for ⌘F (features/thread/mockFind.ts)
+//   ?attach=multi     conversations with attachments and 2+ messages also carry two files on their
+//                     first message (attachment cursor across messages; docs/attachments.md §5)
+//   ?attach=earlier   ...carry their files on the first message instead of the last (F offers them)
+//   ?attach=program   the first message's second file is "update.command" (Open asks first)
+//   ?attach=bodyimg   the latest message also shows a picture in its body (a Content-ID image)
+//   ?chipfiles=1      the answer-chips PO conversation carries attachments
+//   ?fwd=pending      a forward's attachments start "Downloading…" and arrive after two refreshes
+//   ?fwd=fail         ...never arrive (the composer offers Retry; window.__pgFetchGiveUpMs shortens it)
+//   ?fwd=big          a forward's attachments are 13 MB each (over the 25 MB limit together)
+//   ?fwd=source       the forwarded message's body isn't downloaded: a preview quote, no files,
+//                     then after three refreshes the full original (sourcefail: never)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -62,6 +73,7 @@ import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
 import { installFocusMock } from "../features/focus/mockFocus";
+import type { ThinkLaterEntry } from "../features/focus/api";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
 import type { ContactSuggestion } from "./contacts";
@@ -76,6 +88,13 @@ const numParam = (k: string, d: number) => {
   return Number.isFinite(n) ? n : d;
 };
 const THREAD_COUNT = Math.max(0, Math.floor(numParam("threads", 12000)));
+const ATTACH_MODE = params.get("attach");
+const FWD_MODE = params.get("fwd");
+/** ?fwd=… modes whose files start "Downloading…". */
+const FWD_FETCHING = FWD_MODE === "pending" || FWD_MODE === "fail";
+const CHIP_FILES = params.get("chipfiles") === "1";
+/** ?fwd=source: the text the full original adds to the forward's preview quote. */
+const FULL_ORIGINAL = "Full text of the original message, downloaded.";
 const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
@@ -531,7 +550,7 @@ function generate() {
           messageCount: f.messages.length,
           unread: true,
           starred: false,
-          hasAttachments: false,
+          hasAttachments: CHIP_FILES && i === 0,
           lastMessageAt: now - 20 - i * 10,
         },
         role: "inbox",
@@ -809,6 +828,35 @@ function buildDetail(t: MockThread): ThreadDetail {
   return { id: t.row.id, accountId: acc.id, subject: t.row.subject, messages };
 }
 
+/** ?attach=multi / earlier / program: files on the first message too (or only), drawn from
+ *  their own generator so the thread's other random draws stay the same. */
+function attachModeFiles(d: ThreadDetail): ThreadDetail {
+  if (!ATTACH_MODE) return d;
+  const last = d.messages[d.messages.length - 1];
+  if (!last.files.length) return d;
+  if (ATTACH_MODE === "bodyimg") {
+    // A picture the body shows: a Content-ID part, never an attachment chip.
+    const img: FileRef = { id: `${last.id}:img`, filename: "image001.png", size: 68, contentType: "image/png", contentId: "img1@mail" };
+    const shown = `<p><img data-pg-cid="img1@mail" src="data:image/png;base64,${PNG_1PX}" alt="image001.png"></p>`;
+    return { ...d, messages: d.messages.map((m) => (m === last ? { ...m, files: [...m.files, img], bodyHtml: m.bodyHtml === null ? null : m.bodyHtml + shown } : m)) };
+  }
+  if (d.messages.length < 2) return d;
+  const first = d.messages[0];
+  const r = mulberry32(hash(d.id) ^ 0x51f15e);
+  const extra: FileRef[] = [
+    { id: `${first.id}:f0`, filename: "PO-4471_HimalAgro_signed_copy_A.pdf", size: int(r, 40_000, 900_000), contentType: "application/pdf", contentId: null },
+    ATTACH_MODE === "program"
+      ? { id: `${first.id}:f1`, filename: "update.command", size: 2_048, contentType: "application/octet-stream", contentId: null }
+      : { id: `${first.id}:f1`, filename: "PO-4471_HimalAgro_signed_copy_B.xlsx", size: int(r, 20_000, 400_000), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentId: null },
+  ];
+  return {
+    ...d,
+    messages: d.messages.map((m, i) =>
+      i === 0 ? { ...m, files: [...extra, ...(ATTACH_MODE === "earlier" ? last.files.map((f, k) => ({ ...f, id: `${first.id}:f${k + 2}` })) : [])] } : i === d.messages.length - 1 && ATTACH_MODE === "earlier" ? { ...m, files: [] } : m,
+    ),
+  };
+}
+
 function threadDetail(id: string): ThreadDetail {
   const t = byId.get(id);
   if (!t) throw { code: "not-found", message: `thread ${id} not found` };
@@ -820,7 +868,7 @@ function threadDetail(id: string): ThreadDetail {
   // Apply "engine hasn't downloaded the body yet" on the way out.
   return {
     ...d,
-    messages: d.messages.map((m) => (bodyMissing(m.id) ? { ...m, bodyHtml: null } : m)),
+    messages: attachModeFiles(d).messages.map((m) => (bodyMissing(m.id) ? { ...m, bodyHtml: null } : m)),
   };
 }
 
@@ -1074,6 +1122,9 @@ const lastArgs = new Map<string, unknown>();
 /** e2e: the body of the last draft handed to draft_send, final patch applied (what the backend's
  *  body_format would get). */
 let lastSentBody: string | null = null;
+/** The attachment names the last send carried (inline parts included). */
+let lastSentFiles: string[] = [];
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -1108,12 +1159,20 @@ if (typeof window !== "undefined") {
       const t = byId.get(id);
       if (!t) return null;
       const a = accounts.find((x) => x.id === t.row.accountId);
-      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds };
+      // fromMe: the user wrote in it (a reminder there is "No reply · sent …", otherwise "Reminder").
+      const me = new Set(accounts.map((x) => x.email.toLowerCase()));
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())), unread: rowOf(t).unread };
     },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
+    // docs/attachments.md §5: what Quick Look was asked for, and what its stub shows now.
+    previews: () => window.__pgMockPreviews ?? [],
+    preview: () => window.__pgMockPreview ?? { open: false, keys: [], index: -1, name: null },
+    opened: () => window.__pgMockOpened ?? [],
+    saved: () => window.__pgMockSaved ?? [],
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
     lastSentBody: () => lastSentBody,
+    lastSentFiles: () => lastSentFiles,
     // Native macOS intents as the menu bar / Dock / a mailto: link would send them.
     nativeIntent: (i: unknown) => emitMock("native:intent", i),
     menuState: () => lastMenuState,
@@ -1420,13 +1479,16 @@ function syncStorm(hz: number) {
   if (mock) mock.rejectNext = (n = 1) => (forceReject = n);
 }
 
+/** Set by the compose mock: a draft attachment's name (the Quick Look stub shows it). */
+let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefined) | null = null;
+
 // ── M2: compose (identities, drafts, outbox, contacts) ───────────────────
 // Mirrors docs/m1-design.md "Compose" / src/lib/api.ts. The undo window comes
 // from options.undoWindowSec (default 10 s). ?sendfail=1 makes every send fail
 // after release; __peregrineMock.failNextSend() fails just the next one.
 {
   type Ident = { id: string; accountId: string; email: string; name: string; signatureHtml: string; replySignatureHtml?: string; signatureId?: string | null; replySignatureId?: string | null; replySameAsNew?: boolean; isDefault: boolean; accountDefault: boolean };
-  type Att = { id: string; filename: string; size: number; contentType: string; path: string | null; contentId: string | null };
+  type Att = { id: string; filename: string; size: number; contentType: string; path: string | null; contentId: string | null; state?: "ready" | "fetching" };
   type Reason = { kind: string; [k: string]: unknown };
   type Draft = {
     draftId: string;
@@ -1450,6 +1512,17 @@ function syncStorm(hz: number) {
     updatedAt: number;
     threadEmail: string | null;
     threadReason: Reason | null;
+    earlierFiles?: { count: number; names: string[]; size: number } | null;
+    /** ?fwd=pending: refreshes left before the forwarded files arrive. */
+    fetchLeft?: number;
+    /** ?fwd=source / sourcefail: the original's body isn't downloaded (docs/attachments.md
+     *  §3.5): its files, the preview quote's words and the full quote, for when it arrives. */
+    sourcePending?: boolean;
+    pendingFiles?: FileRef[];
+    pendingQuoteText?: string;
+    fullQuote?: string;
+    quotePreview?: boolean;
+    quoteRev?: number;
   };
   type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null; scheduledFor?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
@@ -1496,8 +1569,23 @@ function syncStorm(hz: number) {
     return html ? `<div data-peregrine-signature="${esc(i.email)}">${html}</div>` : "";
   };
   const pub = (d: Draft) => {
-    const { threadEmail: _t, threadReason: _r, ...rest } = d;
+    const { threadEmail: _t, threadReason: _r, fetchLeft: _f, pendingFiles: _pf, pendingQuoteText: _pq, fullQuote: _fq, ...rest } = d;
     return structuredClone(rest);
+  };
+  draftFileLookup = (draftId, attId) => drafts.get(draftId)?.attachments.find((a) => a.id === attId)?.filename;
+  /** A forward carries its message's files (docs/attachments.md §3.5): each as the draft's own copy. */
+  /** The words of a quote block (as the backend's `quote::visible_text`). */
+  const quoteWords = (html: string) => (new DOMParser().parseFromString(html, "text/html").body.textContent ?? "").replace(/\s+/g, " ").trim();
+  const fwdFile = (f: FileRef): Att => ({ id: `f-${++seq}`, filename: f.filename, size: FWD_MODE === "big" ? 13_000_000 : f.size, contentType: f.contentType, path: FWD_FETCHING ? null : `/mock/files/fwd/${f.filename}`, contentId: null, state: FWD_FETCHING ? "fetching" : "ready" });
+  const earlierOf = (det: ThreadDetail, except: string) => {
+    const seen = new Set<string>();
+    const out: FileRef[] = [];
+    for (const m of [...det.messages].reverse()) {
+      if (m.id === except || m.draft) continue;
+      // Same file re-sent (same name and size) once; two different files of one name both.
+      for (const f of m.files) if (!f.contentId && !seen.has(`${f.filename.toLowerCase()}\u0000${f.size}`)) (seen.add(`${f.filename.toLowerCase()}\u0000${f.size}`), out.push(f));
+    }
+    return out.reverse();
   };
   const warn = (d: Draft) => {
     d.fromWarning =
@@ -1578,6 +1666,26 @@ function syncStorm(hz: number) {
         bodyHtml: `<div><br></div>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
         fromReason: reason, fromWarning: null, threadEmail: f.email, threadReason: reason,
       };
+      // A body picture stays in the forwarded text as an inline part (no chip).
+      const bodyImg = inp.kind === "forward" ? last.files.find((x) => x.contentId) : undefined;
+      if (bodyImg) {
+        const at = d.bodyHtml.lastIndexOf("</div>");
+        d.bodyHtml = `${d.bodyHtml.slice(0, at)}<br><img src="data:image/png;base64,${PNG_1PX}" alt="${esc(bodyImg.filename)}">${d.bodyHtml.slice(at)}`;
+        d.attachments.push({ id: `f-${++seq}`, filename: bodyImg.filename, size: bodyImg.size, contentType: bodyImg.contentType, path: `/mock/files/fwd/${bodyImg.filename}`, contentId: `${"0".repeat(32)}@peregrine.inline` });
+      }
+      if (inp.kind === "forward" && FWD_MODE?.startsWith("source")) {
+        // The original isn't downloaded: a preview quote, no files yet.
+        d.sourcePending = true;
+        d.fetchLeft = FWD_MODE === "sourcefail" ? Infinity : 3;
+        d.pendingFiles = last.files.filter((x) => !x.contentId);
+        d.pendingQuoteText = quoteWords(quoted);
+        d.fullQuote = quoted.replace(esc(last.snippet), `<p>${esc(last.snippet)}</p><p>${FULL_ORIGINAL}</p>`);
+      } else if (inp.kind === "forward") {
+        d.attachments.push(...last.files.filter((x) => !x.contentId).map(fwdFile));
+        d.fetchLeft = FWD_MODE === "pending" ? 2 : FWD_MODE === "fail" ? Infinity : 0;
+        const earlier = d.attachments.some((a) => !a.contentId) ? [] : earlierOf(det, last.id);
+        d.earlierFiles = earlier.length ? { count: earlier.length, names: earlier.map((x) => x.filename), size: earlier.reduce((n, x) => n + x.size, 0) } : null;
+      }
     }
     drafts.set(draftId, d);
     return pub(d);
@@ -1653,7 +1761,7 @@ function syncStorm(hz: number) {
     for (const path of paths as string[]) {
       const filename = path.split("/").pop() ?? path;
       const size = 20_000 + Math.floor(Math.random() * 900_000);
-      if (d.attachments.reduce((s, a) => s + a.size, 0) + size > 25 * 1024 * 1024) throw { code: "invalid", message: `${filename}: attachments are limited to 25 MB per message` };
+      if (d.attachments.reduce((s, a) => s + a.size, 0) + size > 25_000_000) throw { code: "invalid", message: `${filename}: attachments are limited to 25 MB per message` };
       const id = `f-${++seq}`;
       d.attachments.push({ id, filename, size, contentType: TYPES[filename.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream", path, contentId: inline ? id : null });
     }
@@ -1668,9 +1776,43 @@ function syncStorm(hz: number) {
     const name = String(filename ?? "").trim();
     if (!name || name === "." || name === ".." || name.length > 255 || /[/\\\x00-\x1f\x7f]/.test(name)) throw { code: "invalid", message: `not a file name: ${JSON.stringify(filename)}` };
     const n = Number(size ?? 0);
-    if (d.attachments.reduce((s, a) => s + a.size, 0) + n > 25 * 1024 * 1024) throw { code: "invalid", message: `${name}: attachments are limited to 25 MB per message` };
+    if (d.attachments.reduce((s, a) => s + a.size, 0) + n > 25_000_000) throw { code: "invalid", message: `${name}: attachments are limited to 25 MB per message` };
     const id = `f-${++seq}`;
     d.attachments.push({ id, filename: name, size: n, contentType: TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream", path: `/mock/files/${id}/${name}`, contentId: null });
+    return pub(d);
+  });
+
+  registerMockCommand("draft_refresh_files", async ({ draftId }) => {
+    await latency(2, 6);
+    const d = drafts.get(String(draftId));
+    if (!d) throw notFound();
+    if (d.sourcePending && d.fetchLeft !== undefined && --d.fetchLeft <= 0) {
+      // The original arrived: the preview quote, if untouched, becomes the full one.
+      const doc = new DOMParser().parseFromString(d.bodyHtml, "text/html");
+      const q = doc.querySelector('[data-peregrine-quote="forward"]');
+      if (q && quoteWords(q.outerHTML) === d.pendingQuoteText) {
+        q.outerHTML = d.fullQuote!;
+        d.bodyHtml = doc.body.innerHTML;
+        d.quoteRev = (d.quoteRev ?? 0) + 1;
+      } else d.quotePreview = true;
+      d.attachments = (d.pendingFiles ?? []).map((f) => ({ ...fwdFile(f), state: "ready", path: `/mock/files/fwd/${f.filename}` }));
+      d.sourcePending = false;
+    }
+    if (d.attachments.some((a) => a.state === "fetching") && d.fetchLeft !== undefined) {
+      d.fetchLeft -= 1;
+      if (d.fetchLeft <= 0) d.attachments = d.attachments.map((a) => (a.state === "fetching" ? { ...a, state: "ready", path: `/mock/files/fwd/${a.filename}` } : a));
+    }
+    return pub(d);
+  });
+  registerMockCommand("draft_add_thread_files", async ({ draftId }) => {
+    await latency(4, 12);
+    const d = drafts.get(String(draftId));
+    if (!d) throw notFound();
+    if (d.threadId && d.replyToMessageId) {
+      const have = new Set(d.attachments.map((a) => a.filename.toLowerCase()));
+      for (const f of earlierOf(threadDetail(d.threadId), d.replyToMessageId)) if (!have.has(f.filename.toLowerCase())) d.attachments.push({ ...fwdFile(f), state: "ready", path: `/mock/files/fwd/${f.filename}` });
+    }
+    d.earlierFiles = null;
     return pub(d);
   });
 
@@ -1709,7 +1851,12 @@ function syncStorm(hz: number) {
     // The composer's final edits travel with the send (applied before anything is recorded).
     if (opts.patch) applyPatch(d, opts.patch);
     lastSentBody = d.bodyHtml;
+    lastSentFiles = d.attachments.map((a) => a.filename);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
+    const late = d.attachments.find((a) => a.state === "fetching");
+    if (late) throw { code: "invalid", message: `“${late.filename}” from the original message hasn’t downloaded yet. Check your connection and try again, or remove it.` };
+    const total = d.attachments.reduce((n, a) => n + a.size, 0);
+    if (total > 25_000_000) throw { code: "invalid", message: `These attachments total ${Math.ceil(total / 1_000_000)} MB. The limit is 25 MB, so remove some to send.` };
     const bad = [...d.to, ...d.cc, ...d.bcc].find((p) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email));
     if (bad) throw { code: "invalid", message: `“${bad.email}” isn’t a valid address` };
     const win = Math.min(30, Math.max(0, Number(opts.undoWindowSec ?? settingsMock.value("undoSendSeconds"))));
@@ -2052,7 +2199,7 @@ registerMockCommand("snooze_returned_list", async () => []);
 registerMockCommand("app_quit", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
-installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email) });
+installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email), draftFile: (d, a) => draftFileLookup?.(d, a) });
 
 // ── Focus mode and Think later (src/features/focus/mockFocus.ts; ?pile=N parks N at start) ──
 const focusMock = installFocusMock({
@@ -2079,6 +2226,21 @@ const focusMock = installFocusMock({
     registerMockCommand("snooze_set", async (args) => {
       const out = await inner(args);
       focusMock.drop(((args.items as { threadId: string }[] | undefined) ?? []).map((i) => i.threadId));
+      return out;
+    });
+  // Remind me takes a conversation off the Think later pile too; Z puts it back (remind.rs).
+  const set = commands.get("remind_set");
+  if (set)
+    registerMockCommand("remind_set", async (args) => {
+      const out = (await set(args)) as Record<string, unknown>;
+      const unpiled = focusMock.drop(((args.items as { threadId: string }[] | undefined) ?? []).map((i) => i.threadId));
+      return { ...out, unpiled };
+    });
+  const restore = commands.get("remind_restore");
+  if (restore)
+    registerMockCommand("remind_restore", async (args) => {
+      const out = await restore(args);
+      focusMock.repark((args.unpiled as ThinkLaterEntry[] | undefined) ?? []);
       return out;
     });
 }

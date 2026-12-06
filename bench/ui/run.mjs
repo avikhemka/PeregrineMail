@@ -156,6 +156,95 @@ async function sidebarBench() {
   }
   record("ui.sidebar_load", load, 8);
 }
+// Reading pane (docs/reading-pane.md §10): the pane on (?pane=right), a 2,000-thread inbox.
+// ui.pane_follow_j: J in the list, next row warm -> cursor moved and the pane painted with it
+// (__pgKeyTimings; the switch is in the keypress commit, checked by data-pane-id);
+// ui.pane_follow_to_stable: the same to every open body at its final height (__pgThreadStable);
+// ui.pane_hold_j: pane switches during 20 auto-repeat J at 33 ms (value);
+// ui.key_e_done_pane: E in the list -> row gone, cursor on the next, the pane painted with it;
+// ui.pane_focus_enter: Enter -> the region switch committed (__pgPaneFocus; no remount);
+// ui.pane_divider_frame: the work per divider pointermove (__pgPaneDivider: a CSS variable write).
+async function paneBench() {
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=2000&newmail=0&pane=right&reject=0`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5 && document.querySelector("section.pane article.tv"), null, { timeout: 60_000 });
+  await sleep(600);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const hook6 = async (name, act, settle = 150) => {
+    await p6.evaluate((n) => (window[n] = []), name);
+    await act();
+    await sleep(settle);
+    return p6.evaluate((n) => window[n] ?? [], name);
+  };
+  const synced = () => p6.evaluate(() => document.querySelector("section.pane")?.dataset.paneId === document.querySelector(".tl [aria-selected=true]")?.getAttribute("data-thread-id"));
+  for (let i = 0; i < 5; i++) await p6.keyboard.press("j");
+  await sleep(300);
+  const follow = [];
+  let lagged = 0;
+  for (let i = 0; i < 40; i++) {
+    follow.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("j"), 150)));
+    if (!(await synced())) lagged++;
+  }
+  record("ui.pane_follow_j", follow, 50);
+  if (lagged) results.notes.push(`ui.pane_follow_j: the pane was behind the cursor after ${lagged} of 40 presses`);
+  const stable = [];
+  for (let i = 0; i < 30; i++) stable.push(...(await hook6("__pgThreadStable", () => p6.keyboard.press("j"), 300)));
+  record("ui.pane_follow_to_stable", stable, 100);
+  // Held J: 20 auto-repeats 33 ms apart, then let go.
+  const sw0 = await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0);
+  await p6.keyboard.down("j");
+  for (let i = 0; i < 20; i++) {
+    await sleep(33);
+    await p6.keyboard.down("j");
+  }
+  await p6.keyboard.up("j");
+  await sleep(300);
+  const holdSwitches = (await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0)) - sw0;
+  results.metrics["ui.pane_hold_j"] = { value: holdSwitches, budget: 2, note: "pane switches during 20 held-J repeats (trailing 90 ms rule)" };
+  console.error(`${"ui.pane_hold_j".padEnd(30)} value ${holdSwitches} switches`);
+  record("ui.key_e_done_pane", await (async () => {
+    const out = [];
+    for (let i = 0; i < 30; i++) out.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("e"), 150)));
+    return out;
+  })(), 50);
+  const focus = [];
+  for (let i = 0; i < 30; i++) {
+    focus.push(...(await hook6("__pgPaneFocus", () => p6.keyboard.press("Enter"), 80)));
+    await p6.keyboard.press("Escape");
+    await sleep(80);
+  }
+  record("ui.pane_focus_enter", focus, 16);
+  const box = await p6.locator(".pane-divider").boundingBox();
+  const y = box.y + box.height / 2;
+  const frames = await hook6("__pgPaneDivider", async () => {
+    for (let r = 0; r < 3; r++) {
+      await p6.mouse.move(box.x + 4, y);
+      await p6.mouse.down();
+      for (let i = 1; i <= 30; i++) {
+        await p6.mouse.move(box.x + 4 + (i % 15) * 12, y);
+        await sleep(16);
+      }
+      await p6.mouse.up();
+    }
+  }, 200);
+  record("ui.pane_divider_frame", frames, 4);
+  await p6.close();
+}
+if (flag("--pane-only")) {
+  await paneBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+if (flag("--remind-only")) {
+  await remindBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+
 if (flag("--sidebar-only")) {
   await sidebarBench();
   await browser.close();
@@ -163,6 +252,33 @@ if (flag("--sidebar-only")) {
   console.log(JSON.stringify(results.metrics, null, 2));
   process.exit(0);
 }
+
+// Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
+// (?attach=multi, t5-acc1: 7 messages, the first folded) -> the focused chip painted (focus ring,
+// Space keycap, a folded message expanded on the way). keydown -> post-paint (__pgKeyTimings).
+{
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=300&newmail=0&splits=0&attach=multi`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const idx = await p6.evaluate(() => [...document.querySelectorAll(".tl [role=option][data-thread-id]")].findIndex((r) => r.getAttribute("data-thread-id") === "t5-acc1"));
+  for (let i = 0; i < idx; i++) await p6.keyboard.press("j");
+  await p6.keyboard.press("Enter");
+  await p6.waitForSelector('article.tv[data-thread-id="t5-acc1"] [data-file-id]');
+  await sleep(400);
+  const hook6 = async (act, settle = 80) => {
+    await p6.evaluate(() => (window.__pgKeyTimings = []));
+    await act();
+    await sleep(settle);
+    return p6.evaluate(() => window.__pgKeyTimings ?? []);
+  };
+  const cursor = [];
+  for (let i = 0; i < 24; i++) cursor.push(...(await hook6(() => p6.keyboard.press(i % 3 === 2 ? "ArrowRight" : "a"))));
+  record("ui.attachment_cursor", cursor.slice(1), 50);
+  await p6.close();
+}
+
 
 await focusList();
 
@@ -543,6 +659,70 @@ async function selectFirst(n) {
   await p2.close();
 }
 
+// Remind me (docs/remind-me.md §6.4), on a 12k-thread mock with the plain inbox (no splits).
+//  ui.remind_apply           ↵ in the Remind picker -> the rows gone from the inbox list,
+//                            painted (__pgRemindApply): one row, and a 500-row selection
+//  ui.reminders_view_open    G H -> the Reminders list painted with 2,000 reminders, half that
+//                            left the inbox, half watched elsewhere (?reminders=2000; __pgRemindersOpen)
+async function remindBench() {
+  const p3 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p3.goto(`${base}/?threads=12000&newmail=0&splits=0`);
+  await p3.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(500);
+  const hook3 = async (name, act, settle = 200) => {
+    await p3.evaluate((n) => (window[n] = []), name);
+    await act();
+    await sleep(settle);
+    return p3.evaluate((n) => window[n] ?? [], name);
+  };
+  const pickerOpen = () => p3.waitForSelector("[role=dialog].when input.when-input", { timeout: 5000 });
+  const apply = [];
+  for (let i = 0; i < 20; i++) {
+    await p3.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    await p3.keyboard.press("h");
+    await pickerOpen();
+    apply.push(...(await hook3("__pgRemindApply", () => p3.keyboard.press("Enter"))));
+  }
+  const bulk = [];
+  for (let i = 0; i < 4; i++) {
+    await p3.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    await p3.keyboard.press("x");
+    for (let k = 0; k < 499; k++) await p3.keyboard.press("Shift+J");
+    await p3.waitForFunction(() => /500 conversations selected/.test(document.body.textContent ?? ""), null, { timeout: 20_000 }).catch(() => {});
+    await p3.keyboard.press("h");
+    await pickerOpen();
+    bulk.push(...(await hook3("__pgRemindApply", () => p3.keyboard.press("Enter"), 400)));
+  }
+  record("ui.remind_apply", apply, 50);
+  record("ui.remind_apply_500", bulk, 50);
+  await p3.close();
+
+  const p4 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p4.goto(`${base}/?threads=12000&newmail=0&splits=0&reminders=2000`);
+  await p4.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(800);
+  const open = [];
+  for (let i = 0; i < 14; i++) {
+    await p4.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    const got = await (async () => {
+      await p4.evaluate(() => (window.__pgRemindersOpen = []));
+      await p4.keyboard.press("g");
+      await p4.keyboard.press("h");
+      await p4.waitForSelector(".snz-list .snz-row", { timeout: 10_000 });
+      await sleep(200);
+      return p4.evaluate(() => window.__pgRemindersOpen ?? []);
+    })();
+    if (i > 1) open.push(...got); // two warm-ups
+    await p4.keyboard.press("g");
+    await p4.keyboard.press("i");
+    await p4.waitForFunction(() => !document.querySelector(".snz-list"), null, { timeout: 10_000 });
+    await sleep(150);
+  }
+  record("ui.reminders_view_open", open, 50);
+  await p4.close();
+}
+await remindBench();
+
 // AI bar v3 (⌘J card + quick bar) on a 20,000-character body, against the mock provider.
 {
   const p3 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -698,6 +878,7 @@ async function selectFirst(n) {
 }
 
 await sidebarBench();
+await paneBench();
 
 // Answer chips (docs/answer-chips.md §14), on the mock's fixtures (?chips=1: PO approval on top,
 // the three-ask group thread fourth). Digit keydown -> composer painted with the prepared body

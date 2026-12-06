@@ -70,10 +70,11 @@ pub fn spec() -> Spec {
 }
 
 /// Chords the webview must always receive (field editing, the keymap's own ⌘ shortcuts):
-/// never a key equivalent on a command or action item. tests/e2e-shortcuts/inventory.mjs keeps
-/// the same list.
+/// never a key equivalent on a command or action item. ⌘B: a native key equivalent would fire
+/// before the webview and take bold away from the composer (it toggles the sidebar elsewhere).
+/// tests/e2e-shortcuts/inventory.mjs keeps the same list.
 pub const WEBVIEW_CHORDS: &[&str] = &[
-    "mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", "mod+f", "mod+backslash", "mod+k", "mod+j", "mod+,",
+    "mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", "mod+f", "mod+b", "mod+backslash", "mod+k", "mod+j", "mod+,",
 ];
 
 /// Keymap chord → display text, as the shortcut sheet shows it ("mod+k" → "⌘K", "g i" → "G I").
@@ -304,7 +305,7 @@ mod tests {
         assert_eq!(accelerator("mod+n").as_deref(), Some("Cmd+N"));
         assert_eq!(accelerator("mod+shift+n").as_deref(), Some("Cmd+Shift+N"));
         assert_eq!(accelerator("ctrl+alt+m").as_deref(), Some("Ctrl+Alt+M"));
-        for no in ["r", "shift+s", "#", "enter", "g i", "mod+k", "mod+backslash", "mod+,", "mod+j", "mod+f", "mod+a", "mod+c", "mod+z"] {
+        for no in ["r", "shift+s", "#", "enter", "g i", "mod+k", "mod+b", "mod+backslash", "mod+shift+backslash", "mod+,", "mod+j", "mod+f", "mod+a", "mod+c", "mod+z"] {
             assert_eq!(accelerator(no), None, "{no}");
         }
     }
@@ -329,7 +330,24 @@ mod tests {
         assert_eq!(present(&new, &k(&["c"])), ("New Email (C)".into(), None));
         assert_eq!(display("g i"), "G I");
         assert_eq!(display("mod+backslash"), "⌘\\");
+        assert_eq!(display("mod+b"), "⌘B");
+        assert_eq!(display("mod+shift+backslash"), "⌘⇧\\");
         assert_eq!(display("mod+shift+l"), "⌘⇧L");
         assert_eq!(display("enter"), "↵");
+    }
+
+    #[test]
+    fn view_menu_has_the_sidebar_and_reading_pane_items_without_key_equivalents() {
+        let s = spec();
+        let view = s.menus.iter().find(|m| m.title == "View").expect("View menu");
+        let item = |cmd: &str| view.items.iter().find(|i| i.command.as_deref() == Some(cmd)).unwrap_or_else(|| panic!("{cmd}"));
+        let side = item("layout.toggleSidebar");
+        assert_eq!(side.keys, vec!["mod+b".to_string(), "mod+backslash".to_string()]);
+        assert!(side.accel.is_none());
+        let pane = item("layout.toggleReadingPane");
+        assert_eq!(pane.title.as_deref(), Some("Reading Pane"));
+        assert!(pane.accel.is_none());
+        assert!(WEBVIEW_CHORDS.contains(&"mod+b"));
+        assert_eq!(present(side, &side.keys), ("Toggle Sidebar (⌘B)".into(), None));
     }
 }
