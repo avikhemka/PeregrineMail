@@ -75,7 +75,7 @@ let enterQuietUntil = -Infinity;
  * A query typed first, a row chosen with ↑/↓ first (any other key pressed in between), or ↵ in a
  * field with text, acts as usual: only ↵ ↵ back to back is the double tap.
  */
-export function quietEnter(ms = 250): void {
+export function quietEnter(ms = 600): void {
   enterQuietUntil = performance.now() + ms;
 }
 
@@ -85,6 +85,8 @@ function holdsNothingTyped(t: EventTarget | null): boolean {
   const el = t as HTMLInputElement | null;
   if (!el || typeof el.tagName !== "string") return true;
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") return el.value === "";
+  // A control the owner moved to (a button, a link, a select) is a deliberate ↵.
+  if (typeof (el as Element).closest === "function" && (el as Element).closest("button,a[href],select,[role=button],[role=menuitem],[role=option],[role=switch],[role=checkbox]")) return false;
   return !isEditableTarget(el);
 }
 

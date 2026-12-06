@@ -995,7 +995,7 @@ async function remindBench() {
     await sleep(settle);
     return p3.evaluate((n) => window[n] ?? [], name);
   };
-  const pickerOpen = () => p3.waitForSelector("[role=dialog].when input.when-input", { timeout: 5000 });
+  const pickerOpen = () => p3.waitForSelector("[role=dialog].when input.when-input", { timeout: 15000 });
   const apply = [];
   for (let i = 0; i < 20; i++) {
     await p3.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());

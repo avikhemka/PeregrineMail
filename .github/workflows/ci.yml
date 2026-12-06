@@ -54,9 +54,15 @@ jobs:
   # (tests/e2e-shortcuts, inventory in tests/e2e-shortcuts/inventory.json). A hard gate:
   # many actions have no button, so a broken shortcut is a broken feature.
   e2e-shortcuts:
-    name: shortcuts end-to-end
+    # One job per engine, in parallel: the suite (800+ cases per engine) outgrew one 30-minute job,
+    # and running the engines side by side halves the wait for every release.
+    name: shortcuts end-to-end (${{ matrix.browser }})
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [webkit, chromium]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -74,7 +80,7 @@ jobs:
         with:
           path: ~/Library/Caches/ms-playwright
           key: playwright-e2e-${{ runner.os }}-${{ hashFiles('bench/ui/pnpm-lock.yaml') }}
-      - run: node node_modules/playwright-core/cli.js install chromium-headless-shell webkit
+      - run: node node_modules/playwright-core/cli.js install ${{ matrix.browser == 'chromium' && 'chromium-headless-shell' || 'webkit' }}
         working-directory: bench/ui
       - run: node tests/e2e-shortcuts/inventory.mjs --check
       # WebKit is the engine the app runs in (WKWebView): message frames, focus and links behave
@@ -83,16 +89,13 @@ jobs:
       # off on CI images; WebKit follows it, so the Tab-to-button cases need it on here too.
       - name: keyboard navigation on (as on the owner's Mac)
         run: defaults write NSGlobalDomain AppleKeyboardUIMode -int 2
-      - name: shortcuts in WebKit
-        run: node tests/e2e-shortcuts/run.mjs --browser webkit --jobs 3 --retries 1 --coverage
-      - name: shortcuts in Chromium
-        if: success() || failure()
-        run: node tests/e2e-shortcuts/run.mjs --browser chromium --jobs 3 --retries 1 --coverage
+      - name: shortcuts in ${{ matrix.browser }}
+        run: node tests/e2e-shortcuts/run.mjs --browser ${{ matrix.browser }} --jobs 3 --retries 1 --coverage
       - name: failure details
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-shortcuts
+          name: e2e-shortcuts-${{ matrix.browser }}
           path: build/e2e-shortcuts/
           if-no-files-found: ignore
 
