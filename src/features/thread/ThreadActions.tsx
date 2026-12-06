@@ -7,7 +7,7 @@ import type { MouseEvent, ReactNode } from "react";
 import type { MessageView, Participant } from "../../lib/api";
 import { displayKeys, keymap } from "../../lib/keys";
 import { IconCheck, IconFolder, IconForward, IconReply, IconReplyAll, IconStar, IconTrash } from "../../app/icons";
-import { IconSnooze } from "../snooze/icons";
+import { IconBell } from "../snooze/icons";
 
 /** After a mouse click, hand the keyboard back to the page so the shortcuts keep working. A
  *  button pressed from the keyboard (reached with Tab, Enter/Space: see activatesFocusedControl
@@ -40,13 +40,13 @@ export const manyOn = (m: Pick<MessageView, "from" | "to" | "cc">, mine: Set<str
 
 const TRIAGE: { id: string; title: string; icon: (starred: boolean) => ReactNode; label: string }[] = [
   { id: "triage.archive", title: "Mark done", label: "Done", icon: () => <IconCheck size={15} /> },
-  { id: "snooze.open", title: "Snooze", label: "Snooze", icon: () => <IconSnooze size={15} /> },
+  { id: "snooze.open", title: "Remind me", label: "Remind me", icon: () => <IconBell size={15} /> },
   { id: "triage.move", title: "Move or label", label: "Move", icon: () => <IconFolder size={15} /> },
   { id: "triage.star", title: "Star", label: "Star", icon: (s) => <IconStar size={15} filled={s} /> },
   { id: "triage.trash", title: "Trash", label: "Trash", icon: () => <IconTrash size={15} /> },
 ];
 
-/** The conversation header's triage row: Done, Snooze, Move, Star, Trash. */
+/** The conversation header's triage row: Done, Remind me, Move, Star, Trash. */
 export function ThreadActionBar({ starred }: { starred: boolean }) {
   return (
     <div className="tv-actions" role="toolbar" aria-label="Conversation actions">

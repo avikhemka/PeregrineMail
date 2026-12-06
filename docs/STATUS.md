@@ -49,10 +49,19 @@ Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.
 Untested against real accounts. Its app-DB migrations are v7 (outbox / follow_ups columns) and v8
 (`outbox.remind_started`), after 0.2.10's v6; v6–v8 are idempotent and re-checked on every open.
 
+**Remind me (owner request, 6 Dec 2026, branch `remind-unify`, unreleased).** Snooze and
+reminders are one feature: `H` opens one picker everywhere ("if no reply" default from
+`remind.defaultMode`, `Tab` / `⌘⇧H` switch to "regardless", `⇧Tab` the options row), one bell,
+one Reminders view (`G H`, ⌫ removes either kind), `Z` undoes the last one and restores what it
+replaced. Backend: `remind_set` / `remind_edit` / `remind_cancel` / `remind_restore` /
+`reminders_list` over both tables (a snooze for a conversation in an inbox, a follow-up for the
+rest); App-DB v10 adds `snoozes.if_no_reply` (default 1). Contract: docs/remind-me.md. Not run
+against real accounts.
+
 **Focus mode and Think later (owner request, 5 Dec 2026, unreleased).** `G F` walks the Inbox,
 a split, a mailbox or the Think later pile one conversation at a time (sidebar and list hidden,
 summary and "Action for you" when cached), every conversation one key (`R` reply and the next
-opens on send, `E` done, `H` snooze, `T` think later, `J` skip, `K` back, `Z` back to the last
+opens on send, `E` done, `H` remind me, `T` think later, `J` skip, `K` back, `Z` back to the last
 decision, `Esc` leaves), "N left" and why-chips in the bar. Order from the user's own data
 (person, To you, waiting on you, AI asks, written to before; Smart / Newest / Oldest).
 `T` parks a conversation on the Think later pile (`G L`, sidebar count): out of Peregrine's

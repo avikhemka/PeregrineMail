@@ -73,6 +73,7 @@ import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
 import { installFocusMock } from "../features/focus/mockFocus";
+import type { ThinkLaterEntry } from "../features/focus/api";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
 import type { ContactSuggestion } from "./contacts";
@@ -1158,7 +1159,9 @@ if (typeof window !== "undefined") {
       const t = byId.get(id);
       if (!t) return null;
       const a = accounts.find((x) => x.id === t.row.accountId);
-      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds };
+      // fromMe: the user wrote in it (a reminder there is "No reply · sent …", otherwise "Reminder").
+      const me = new Set(accounts.map((x) => x.email.toLowerCase()));
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())) };
     },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
@@ -2223,6 +2226,21 @@ const focusMock = installFocusMock({
     registerMockCommand("snooze_set", async (args) => {
       const out = await inner(args);
       focusMock.drop(((args.items as { threadId: string }[] | undefined) ?? []).map((i) => i.threadId));
+      return out;
+    });
+  // Remind me takes a conversation off the Think later pile too; Z puts it back (remind.rs).
+  const set = commands.get("remind_set");
+  if (set)
+    registerMockCommand("remind_set", async (args) => {
+      const out = (await set(args)) as Record<string, unknown>;
+      const unpiled = focusMock.drop(((args.items as { threadId: string }[] | undefined) ?? []).map((i) => i.threadId));
+      return { ...out, unpiled };
+    });
+  const restore = commands.get("remind_restore");
+  if (restore)
+    registerMockCommand("remind_restore", async (args) => {
+      const out = await restore(args);
+      focusMock.repark((args.unpiled as ThinkLaterEntry[] | undefined) ?? []);
       return out;
     });
 }

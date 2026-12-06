@@ -93,7 +93,7 @@ Hard questions asked of A, and the answers built in:
   ("Person · To you · Waiting on you · You've written to them", or "Automated · Cc"), and
   Esc. Below it, the normal conversation reader: the summary card with "Action for you" when a
   summary is cached (automatic or by hand), answer chips once they ship. Bottom strip: `R` Reply
-  · `E` Done · `H` Snooze · `T` Think later · `J` Skip · `Esc` Exit (keys as bound, remaps
+  · `E` Done · `H` Remind me · `T` Think later · `J` Skip · `Esc` Exit (keys as bound, remaps
   included; each is a button with `data-cmd`).
 - **Decisions** (each opens the next conversation; none needs a second key):
 
@@ -101,7 +101,7 @@ Hard questions asked of A, and the answers built in:
   |---|---|---|
   | `R` / `↵` / `F` | reply / reply all / forward; the next opens when the reply is sent (the send's own "mark done" setting decides whether it also leaves the inbox) | replied |
   | `E` | mark done | done |
-  | `H` | snooze (picker) | snoozed |
+  | `H` | Remind me (picker; docs/remind-me.md) | snoozed (shown as "reminders set") |
   | `T` | Think later | thinking |
   | `#`, `!`, `L` (move), `M` | trash / spam / move / mute | done |
   | `J` / `↓` | skip: stays where it is, still counted as left | skipped |
@@ -111,7 +111,7 @@ Hard questions asked of A, and the answers built in:
 
   `S`, `U`, `⇧S` (summary), `⌥↑/⌥↓`, `⌘F` and every reading key work as in the reader.
 - **End**: when nothing undecided is left ahead, the end card shows what was done ("12 done ·
-  3 replied · 2 snoozed · 4 to think about") and, if he skipped some, "`↵` Go through the 3 you
+  3 replied · 2 reminders set · 4 to think about") and, if he skipped some, "`↵` Go through the 3 you
   skipped". It links to Think later with its count. New mail that arrived meanwhile is offered
   ("2 new since you started · `↵`"), never inserted mid-walk: the queue is a snapshot.
 - **Never automatic**: focus never archives, moves or marks anything on its own. Opening a

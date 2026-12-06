@@ -237,6 +237,30 @@ test(
 );
 
 test(
+  "Think later view: H takes a conversation off the pile ('off your Think later pile'); Z puts it back on the pile, where it stays",
+  { covers: ["snooze.open@think-later", "triage.undo@think-later"], query: { pile: "3" } },
+  async (app) => {
+    await pileLoaded(app, 3);
+    await app.press("g l");
+    let s = await app.until((x) => x.title === "Think later" && x.rows.length === 3, "the pile view lists three");
+    const first = s.cursor.id;
+    await app.press("h");
+    await app.until((x) => x.dialogs.includes("Remind me"), "Remind me picker");
+    await app.press("enter");
+    s = await app.until((x) => !x.dialogs.length && !x.rows.some((r) => r.id === first) && !pileIds(x).includes(first), "off the pile");
+    assert.ok(s.toasts.some((t) => /^Reminder .+ · off your Think later pile$/.test(t)), JSON.stringify(s.toasts));
+    await app.press("z");
+    s = await app.until((x) => x.rows.some((r) => r.id === first) && pileIds(x).includes(first), "Z: back on the pile");
+    // The backend's pile agrees: it is still there after leaving and coming back, with no reminder.
+    await app.press("g h");
+    await app.until((x) => x.title === "Reminders", "Reminders");
+    await app.until(async () => app.eval(() => document.body.textContent.includes("No reminders.")), "no reminder left");
+    await app.press("g l");
+    s = await app.until((x) => x.title === "Think later" && x.rows.length === 3 && x.rows.some((r) => r.id === first), "still on the pile");
+  },
+);
+
+test(
   "Split inbox: T parks a row out of the split; G F walks the current split",
   { covers: ["thinkLater.toggle@split", "focus.toggle@split"], query: { splits: null } },
   async (app) => {
@@ -377,3 +401,37 @@ test("T outside the Inbox (All mail) parks nothing and says why", { covers: [] }
   assert.deepEqual(pileIds(s), []);
   assert.ok(s.rows.some((r) => r.id === x0));
 });
+
+test(
+  "Focus: H is 'Remind me' (the strip says so); a time decides, the next opens, the toast says 'Reminder … · if no reply'; Z returns; the end card counts 'reminders set'",
+  { covers: ["snooze.open@focus", "triage.undo@focus"], query: { threads: "40" } },
+  async (app) => {
+    let s = await startFocus(app);
+    const strip = await app.eval(() => document.querySelector('.fx-keys [data-command="snooze.open"]')?.textContent.replace(/\s+/g, " ").trim() ?? null);
+    assert.match(strip ?? "", /Remind me$/, `the key strip: ${strip}`);
+    const a = s.thread.id;
+    const left0 = s.focusMode.left;
+    await app.press("h");
+    await app.until((x) => x.dialogs.includes("Remind me"), "the Remind me picker");
+    const mode = await app.eval(() => document.querySelector("[role=dialog].when .when-mode")?.textContent ?? "");
+    assert.match(mode, /if no reply/);
+    await app.press("enter");
+    s = await app.until((x) => !x.dialogs.length && x.thread && x.thread.id !== a && x.focusMode.left === left0 - 1, "decided: the next opens");
+    assert.ok(s.toasts.some((t) => /^Reminder .+ · if no reply$/.test(t)), `toast ${s.toasts}`);
+    await app.press("z");
+    s = await app.until((x) => x.thread?.id === a && x.focusMode.left === left0, "Z: back to it, counted as left");
+    // Remind me on everything: the end card counts them.
+    for (let i = 0; i < 60 && !(await app.state()).focusMode?.end; i++) {
+      const cur = (await app.state()).thread?.id;
+      if (!cur) break;
+      await app.press("h");
+      await app.until((x) => x.dialogs.includes("Remind me"), "picker");
+      await app.press("enter");
+      await app.until((x) => !x.dialogs.length && (x.focusMode.end || (x.thread && x.thread.id !== cur)), "next or the end");
+    }
+    s = await app.until((x) => x.focusMode.end && !x.thread, "the end card");
+    const body = await app.eval(() => document.querySelector(".fx-card--end .fx-card-body")?.textContent ?? "");
+    assert.match(body, /\d+ reminders set/, body);
+    assert.doesNotMatch(body, /snoozed/i);
+  },
+);

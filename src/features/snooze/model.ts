@@ -2,7 +2,6 @@
 
 import { isImeKey } from "../../lib/keys";
 import { formatWhen, isWhenOk, type Preset, type WhenResult } from "../../lib/when";
-import type { SnoozeItem } from "./api";
 
 /** What Enter in the picker applies: the typed time if there is text (null if it doesn't parse), else the highlighted preset. */
 export function pickerChoice(q: string, parsed: WhenResult | null, list: Preset[], active: number): { at: Date; label: string } | null {
@@ -33,6 +32,20 @@ export function whenPickerKey(e: { key: string; code?: string; metaKey?: boolean
   return null;
 }
 
+/** Remind me's keys in the When picker (docs/remind-me.md §3): Tab, or a key of
+ *  `composer.remind` (⌘⇧H, ⌥⌘R; `toggleChords`), switches "if no reply" ↔ "regardless"; ⇧Tab goes
+ *  to the options row. Nothing while an input method is composing (Tab may pick a candidate). */
+export function remindPickerKey(
+  e: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean; keyCode?: number },
+  chord: string | null,
+  toggleChords: readonly string[],
+): "toggle" | "options" | null {
+  if (isImeKey(e)) return null;
+  if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) return e.shiftKey ? "options" : "toggle";
+  if (chord && toggleChords.includes(chord)) return "toggle";
+  return null;
+}
+
 /** Unix seconds for a picked time (whole seconds; the parser already zeroes them). */
 export const toUnix = (at: Date) => Math.floor(at.getTime() / 1000);
 
@@ -53,14 +66,29 @@ export function dueBucket(untilSec: number, now: Date): "Today" | "Tomorrow" | "
   return "Later";
 }
 
-/** Soonest first; ties by thread id so the order is stable across refreshes. */
-export function sortSnoozes(items: SnoozeItem[]): SnoozeItem[] {
-  return [...items].sort((a, b) => a.until - b.until || a.threadId.localeCompare(b.threadId));
+/** Picker title (docs/remind-me.md §3): "Remind me" / "Remind me about 3 conversations";
+ *  "Change reminder" when editing one. */
+export function remindTitle(n: number, editing = false): string {
+  if (editing) return "Change reminder";
+  return n === 1 ? "Remind me" : `Remind me about ${n.toLocaleString("en-US")} conversations`;
 }
 
-/** Toast text: "Snoozed until Tomorrow 8:00 AM" / "Snoozed 3 until Mon 8:00 AM". */
-export function snoozedText(n: number, label: string): string {
-  return n === 1 ? `Snoozed until ${label}` : `Snoozed ${n} until ${label}`;
+/** Toast after H: "Reminder Tue 8 Dec, 09:00 · if no reply" / "3 reminders Tue 8 Dec, 09:00 ·
+ *  regardless"; taken off the Think later pile: "… · off your Think later pile". */
+export function reminderSetText(n: number, when: string, ifNoReply: boolean, offPile = false): string {
+  const head = n === 1 ? "Reminder" : `${n.toLocaleString("en-US")} reminders`;
+  return `${head} ${when} · ${offPile ? "off your Think later pile" : ifNoReply ? "if no reply" : "regardless"}`;
+}
+
+/** Toast after Remove / Z: "Reminder removed" / "3 reminders removed" (· back in your Inbox). */
+export function reminderRemovedText(n: number, backInInbox = false): string {
+  const head = n === 1 ? "Reminder removed" : `${n.toLocaleString("en-US")} reminders removed`;
+  return backInInbox ? `${head} · back in your Inbox` : head;
+}
+
+/** What happens at the due time (Reminders row tooltip). */
+export function reminderDueTip(when: string, ifNoReply: boolean): string {
+  return `Back in your Inbox ${when}, ${ifNoReply ? "unless someone writes first" : "even if someone writes first"}`;
 }
 
 /** The conversation to open after `openId` left the view (E / # in a conversation opened from

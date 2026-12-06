@@ -16,7 +16,7 @@ registerSettingsGroup({
   rows: [
     { id: "general.theme", label: "Appearance", tip: "Auto follows macOS.", keywords: ["theme", "dark mode", "light mode"], keys: ["appearance.theme"] },
     { id: "general.sidebar", label: "Collapse sidebar", tip: "Shrinks the sidebar to a rail of icons.", keywords: ["layout", "rail"], keys: ["layout.sidebarCollapsed"] },
-    { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends, snoozes and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
+    { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
     { id: "general.saveFolder", label: "Save attachments to", tip: "Where ⌘S and ⇧⌘S save attachments; empty means your Downloads folder.", keywords: ["attachments", "download", "folder", "save"], keys: ["attachments.saveFolder"] },
     { id: "general.defaultMail", label: "Default mail app", tip: "mailto: links open in Peregrine.", keywords: ["mailto", "handler"] },
     { id: "general.settingsFile", label: "Settings file", tip: "settings.json holds these settings; keys and tokens stay in the Keychain.", keywords: ["settings.json", "backup", "finder"] },

@@ -1,83 +1,233 @@
-// Snooze actions (SNZ-1/3/6): optimistic removal through `snoozeStore`, the
-// bridge call, toasts and Z undo.
+// Remind me (docs/remind-me.md): the one action behind H, the Reminders view and the
+// conversation chip. Optimistic first (rows in an inbox view leave it through `snoozeStore`,
+// the bell shows through `remindStore`), then the bridge call, toasts and Z undo. The backend
+// picks the mechanism (a snooze for a conversation in an inbox, a follow-up for the rest).
 
 import type { ThreadRow } from "../../lib/api";
 import { showToast } from "../../app/toasts";
-import { workflowApi, type SnoozeItem } from "./api";
-import { snoozedText, toUnix } from "./model";
-import { snoozeStore } from "./store";
+import { workflowApi, type ReminderItem, type ReturnedItem } from "./api";
+import type { ThinkLaterEntry } from "../focus/api";
+import { reminderRemovedText, reminderSetText, toUnix } from "./model";
+import { remindStore } from "./remindStore";
+import { remindWhen } from "./remind";
+import { snoozeStore, type ReturnedWhy } from "./store";
 import { syncStore } from "../sync/store";
 
 const errText = (e: unknown) =>
   e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 
-/** Snooze conversations until `at`. The rows leave the list in this task; the bridge call follows. */
-export async function snoozeThreads(rows: Pick<ThreadRow, "id" | "accountId">[], at: Date, label: string): Promise<boolean> {
+type Target = Pick<ThreadRow, "id" | "accountId"> & Partial<Pick<ThreadRow, "subject" | "participants" | "snippet">>;
+
+export interface RemindOptions {
+  /** The rows are in an inbox view (Inbox, a split, Think later, focus over one): they leave it now. */
+  leave: boolean;
+  /** Some were on the Think later pile (the toast says they left it). */
+  offPile?: boolean;
+}
+
+/** What `remind_restore` needs to put things back (null: the call failed, nothing to undo). */
+interface Restore {
+  previous: ReminderItem[];
+  unpiled?: ThinkLaterEntry[];
+  returned?: ReturnedItem[];
+}
+
+/** The newest reminder change (set, change, remove), for Z. */
+interface LastRemind {
+  kind: "set" | "edit" | "remove";
+  threadIds: string[];
+  at: number;
+  /** Settles with what to restore (null: it failed, nothing to undo). */
+  result: Promise<Restore | null>;
+  /** The reminders shown before (optimistic rows put back on Z at once). */
+  before: ReminderItem[];
+  /** Rows that left the list (back on Z). */
+  hidden: string[];
+  /** Rows that came back to the inbox (Remove on one that was away): they leave again on Z. */
+  rehide: string[];
+  /** "Reminder" / "New reply" markers the change cleared (back on Z). */
+  marks: (ReturnedWhy & { threadId: string })[];
+  /** Z already took it back. */
+  undone?: boolean;
+}
+let last: LastRemind | null = null;
+
+const optimistic = (r: Target, due: number, ifNoReply: boolean, prev: ReminderItem | undefined): ReminderItem => ({
+  kind: prev?.kind ?? "watch",
+  id: prev?.id ?? `tmp-${r.id}`,
+  accountId: r.accountId,
+  threadId: r.id,
+  due,
+  ifNoReply,
+  createdAt: Math.floor(Date.now() / 1000),
+  subject: r.subject ?? prev?.subject,
+  participants: r.participants ?? prev?.participants,
+  snippet: r.snippet ?? prev?.snippet,
+});
+
+const undoToast = (text: string) =>
+  showToast({ key: "undo", text, keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undoLastRemind() } });
+
+/** H + a time on these conversations. The rows leave an inbox view (or get the bell) in this
+ *  task; the bridge call follows. */
+export async function remindThreads(rows: Target[], at: Date, ifNoReply: boolean, opts: RemindOptions): Promise<boolean> {
   if (!rows.length) return false;
   const ids = rows.map((r) => r.id);
-  const until = toUnix(at);
-  snoozeStore.hide(ids);
-  snoozeStore.remember({ threadIds: ids, until, at: Date.now() });
-  showToast({
-    key: "undo",
-    text: snoozedText(ids.length, label),
-    keys: ["Z"],
-    keysLabel: "to undo",
-    action: { label: "Undo", run: () => void undoLastSnooze() },
+  const due = toUnix(at);
+  const before = ids.map((id) => remindStore.get(id)).filter((f): f is ReminderItem => !!f);
+  const prevById = new Map(before.map((f) => [f.threadId, f]));
+  // The backend clears their "Reminder" / "New reply" markers: so does the list (Z puts them back).
+  const marks = ids.flatMap((id) => {
+    const w = snoozeStore.returnedWhy(id);
+    return w ? [{ ...w, threadId: id }] : [];
   });
+  for (const m of marks) snoozeStore.clearReturned(m.threadId);
+  if (opts.leave) snoozeStore.hide(ids);
+  remindStore.put(rows.map((r) => optimistic(r, due, ifNoReply, prevById.get(r.id))));
+  let settle!: (r: Restore | null) => void;
+  const rec: LastRemind = {
+    kind: "set",
+    threadIds: ids,
+    at: Date.now(),
+    result: new Promise((res) => (settle = res)),
+    before,
+    hidden: opts.leave ? ids : [],
+    rehide: [],
+    marks,
+  };
+  last = rec;
+  snoozeStore.remember({ threadIds: ids, until: due, at: rec.at });
+  undoToast(reminderSetText(ids.length, remindWhen(due), ifNoReply, opts.offPile));
   try {
-    await syncStore.track(
-      workflowApi.snoozeSet(rows.map((r) => ({ accountId: r.accountId, threadId: r.id })), until),
-      `Snoozing ${ids.length === 1 ? "1 conversation" : `${ids.length.toLocaleString("en-US")} conversations`}`,
-      [...new Set(rows.map((r) => r.accountId))],
+    const r = await syncStore.track(
+      workflowApi.remindSet(rows.map((t) => ({ accountId: t.accountId, threadId: t.id })), due, ifNoReply),
+      ids.length === 1 ? "Setting a reminder" : `Setting ${ids.length.toLocaleString("en-US")} reminders`,
+      [...new Set(rows.map((t) => t.accountId))],
     );
+    settle(r ? { previous: r.replaced, unpiled: r.unpiled, returned: r.returned } : { previous: [] });
+    if (r) {
+      // Whatever happened since (another H, an undo), these rows' own outcome applies: nothing
+      // moved for "watch" ones (outside every inbox, or no Snoozed folder), so they are back in
+      // the list, with the bell. An undo already put them back (and dropped the bell).
+      if (!rec.undone) {
+        // A newer H on the same conversation keeps its own (optimistic) row.
+        remindStore.put(r.reminders.filter((x) => remindStore.get(x.threadId)?.due === due));
+        const stay = r.reminders.filter((x) => x.kind === "watch").map((x) => x.threadId);
+        if (opts.leave && stay.length) snoozeStore.unhide(stay);
+      }
+    }
     return true;
   } catch (e) {
+    settle(null);
     snoozeStore.unhide(ids);
+    remindStore.drop(ids);
+    if (before.length) remindStore.put(before);
+    if (marks.length) snoozeStore.markReturned(marks.map((m) => m.threadId), Date.now(), marks);
     if (snoozeStore.last?.threadIds === ids) snoozeStore.last = null;
-    showToast({ key: "undo", tone: "danger", text: "Couldn’t snooze — put back", detail: errText(e) });
+    if (last === rec) last = null;
+    showToast({ key: "undo", tone: "danger", text: "Couldn’t set the reminder — put back", detail: errText(e) });
     return false;
   }
 }
 
-/** Z after a snooze: cancel it and put the rows back. */
-export async function undoLastSnooze(): Promise<boolean> {
-  const last = snoozeStore.last;
-  if (!last) return false;
-  snoozeStore.last = null;
-  snoozeStore.unhide(last.threadIds);
-  showToast({ key: "undo", text: last.threadIds.length === 1 ? "Unsnoozed" : `Unsnoozed ${last.threadIds.length}`, ttl: 2500 });
+/** Z after Remind me, a changed time or a Remove: the reminders go back exactly as they were
+ *  (what a new one replaced, the Think later pile, the "Reminder" markers). The rows come back
+ *  at once; the backend follows. */
+export async function undoLastRemind(): Promise<boolean> {
+  const rec = last;
+  if (!rec) return false;
+  last = null;
+  rec.undone = true;
+  if (rec.kind === "set") snoozeStore.last = null;
+  snoozeStore.unhide(rec.hidden);
+  if (rec.rehide.length) snoozeStore.hide(rec.rehide);
+  remindStore.drop(rec.threadIds);
+  if (rec.before.length) remindStore.put(rec.before);
+  if (rec.marks.length) snoozeStore.markReturned(rec.marks.map((m) => m.threadId), Date.now(), rec.marks);
+  const n = rec.threadIds.length;
+  showToast({
+    key: "undo",
+    text: rec.kind === "set" ? reminderRemovedText(n) : n === 1 ? "Reminder put back" : `${n.toLocaleString("en-US")} reminders put back`,
+    ttl: 2500,
+  });
   try {
-    await workflowApi.snoozeCancel(last.threadIds);
+    const r = await rec.result;
+    if (!r) return true;
+    await workflowApi.remindRestore(rec.threadIds, r.previous, r.unpiled ?? [], r.returned ?? []);
+    void remindStore.refresh();
   } catch (e) {
-    showToast({ key: "undo", tone: "danger", text: "Couldn’t undo the snooze", detail: errText(e) });
+    showToast({ key: "undo", tone: "danger", text: "Couldn’t undo the reminder", detail: errText(e) });
   }
   return true;
 }
 
-/** When the newest snooze happened (ms), for choosing what Z undoes. */
-export const lastSnoozeAt = () => snoozeStore.last?.at ?? 0;
+/** When the newest reminder change happened (ms), for choosing what Z undoes. */
+export const lastRemindAt = () => (last ? last.at : 0);
 
-/** Snoozed view: H on an item. */
-export async function editSnooze(items: SnoozeItem[], at: Date, label: string): Promise<void> {
-  const until = toUnix(at);
+/** New time or mode for one conversation's reminder (H in Reminders, H on a conversation that
+ *  has one); it keeps its kind (one that is away stays away, one in the Inbox stays there). Z
+ *  puts the old time back. */
+export async function editReminder(item: ReminderItem, at: Date, ifNoReply: boolean): Promise<boolean> {
+  const due = toUnix(at);
+  remindStore.put({ ...item, due, ifNoReply });
+  let settle!: (r: Restore | null) => void;
+  const rec: LastRemind = {
+    kind: "edit",
+    threadIds: [item.threadId],
+    at: Date.now(),
+    result: new Promise((res) => (settle = res)),
+    before: [item],
+    hidden: [],
+    rehide: [],
+    marks: [],
+  };
+  last = rec;
+  undoToast(reminderSetText(1, remindWhen(due), ifNoReply));
   try {
-    await Promise.all(items.map((s) => workflowApi.snoozeEdit(s.id, until)));
-    showToast({ text: items.length === 1 ? `Snoozed until ${label}` : `${items.length} snoozed until ${label}`, ttl: 2500 });
+    const r = await workflowApi.remindEdit(item.threadId, due, ifNoReply);
+    settle({ previous: [item] });
+    if (r && !rec.undone) remindStore.put({ ...item, ...r, snippet: item.snippet });
+    return true;
   } catch (e) {
-    showToast({ tone: "danger", text: "Couldn’t change the snooze", detail: errText(e) });
+    settle(null);
+    if (last === rec) last = null;
+    remindStore.put(item);
+    showToast({ key: "undo", tone: "danger", text: "Couldn’t change the reminder", detail: errText(e) });
+    return false;
   }
 }
 
-/** Snoozed view: Backspace — the conversations go back to the inbox now. */
-export async function cancelSnoozes(items: SnoozeItem[]): Promise<void> {
-  const ids = items.map((s) => s.threadId);
+/** Remove (⌫ in Reminders, Remove in the picker): every reminder of these conversations ends;
+ *  one that was out of the inbox comes back to it now. Z puts them back. */
+export async function removeReminders(threadIds: string[]): Promise<boolean> {
+  if (!threadIds.length) return false;
+  const prev = threadIds.map((id) => remindStore.get(id)).filter((f): f is ReminderItem => !!f);
+  const away = prev.filter((f) => f.kind === "away").map((f) => f.threadId);
+  remindStore.drop(threadIds);
+  snoozeStore.unhide(threadIds);
+  let settle!: (r: Restore | null) => void;
+  const rec: LastRemind = {
+    kind: "remove",
+    threadIds,
+    at: Date.now(),
+    result: new Promise((res) => (settle = res)),
+    before: prev,
+    hidden: [],
+    rehide: away,
+    marks: [],
+  };
+  last = rec;
+  undoToast(reminderRemovedText(threadIds.length, away.length > 0));
   try {
-    await workflowApi.snoozeCancel(ids);
-    snoozeStore.unhide(ids);
-    showToast({ text: ids.length === 1 ? "Back in your Inbox" : `${ids.length} back in your Inbox`, ttl: 2500 });
+    const removed = await workflowApi.remindCancel(threadIds);
+    settle({ previous: removed?.length ? removed : prev });
+    return true;
   } catch (e) {
-    showToast({ tone: "danger", text: "Couldn’t unsnooze", detail: errText(e) });
+    settle(null);
+    if (last === rec) last = null;
+    remindStore.put(prev);
+    showToast({ key: "undo", tone: "danger", text: "Couldn’t remove the reminder", detail: errText(e) });
+    return false;
   }
 }
 
@@ -104,42 +254,4 @@ export function clearReturnedBadge(threadIds: string[]): void {
   if (!ids.length) return;
   for (const id of ids) snoozeStore.clearReturned(id);
   void workflowApi.snoozeReturnedClear(ids).catch(() => {});
-}
-
-// ── Remind on a thread (E3) ───────────────────────────────────────────────
-
-/** H on a thread with a reminder (or one outside the inbox whose last message is yours): set
- *  or replace it. Shown at once (bell, chip); the backend answer replaces the optimistic row. */
-export async function setThreadReminder(row: Pick<ThreadRow, "id" | "accountId" | "subject">, at: Date, ifNoReply: boolean): Promise<boolean> {
-  const due = toUnix(at);
-  const { remindStore } = await import("./remindStore");
-  const { shortWhen, modeText } = await import("./remind");
-  const prev = remindStore.get(row.id);
-  remindStore.put({ id: prev?.id ?? `tmp-${row.id}`, accountId: row.accountId, threadId: row.id, due, createdAt: due, subject: row.subject, cancelOnReply: ifNoReply });
-  showToast({ text: `Reminder ${shortWhen(due)} · ${modeText(ifNoReply)}`, ttl: 3000 });
-  try {
-    const f = await workflowApi.followUpSet(row.id, row.accountId, due, ifNoReply);
-    if (f) remindStore.put(f);
-    return true;
-  } catch (e) {
-    if (prev) remindStore.put(prev);
-    else remindStore.drop([row.id]);
-    showToast({ tone: "danger", text: "Couldn’t set the reminder", detail: errText(e) });
-    return false;
-  }
-}
-
-/** Remove reminders (Tab → Remove reminder, or ⌫ on a Reminders row). The thread was never
- *  moved, so this only cancels. */
-export async function cancelThreadReminders(threadIds: string[]): Promise<void> {
-  const { remindStore } = await import("./remindStore");
-  const prev = threadIds.map((id) => remindStore.get(id)).filter((f): f is NonNullable<typeof f> => !!f);
-  remindStore.drop(threadIds);
-  showToast({ text: threadIds.length === 1 ? "Reminder removed" : `${threadIds.length} reminders removed`, ttl: 2500 });
-  try {
-    await workflowApi.followUpCancel(threadIds);
-  } catch (e) {
-    for (const f of prev) remindStore.put(f);
-    showToast({ tone: "danger", text: "Couldn’t remove the reminder", detail: errText(e) });
-  }
 }

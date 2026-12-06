@@ -72,7 +72,7 @@
         { "command": "compose.forward", "title": "Forward", "keys": ["f"] },
         { "sep": true },
         { "command": "triage.archive", "title": "Mark Done", "keys": ["e"] },
-        { "command": "snooze.open", "title": "Snooze…", "keys": ["h"] },
+        { "command": "snooze.open", "title": "Remind Me…", "keys": ["h"] },
         { "command": "triage.star", "title": "Star", "keys": ["s"] },
         { "command": "triage.unread", "title": "Mark Unread / Read", "keys": ["u"] },
         { "command": "triage.move", "title": "Move or Label…", "keys": ["l"] },

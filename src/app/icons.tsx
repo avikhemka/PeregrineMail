@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import type { Role } from "../lib/api";
-import { IconScheduled, IconSnooze } from "../features/snooze/icons";
+import { IconBell, IconScheduled } from "../features/snooze/icons";
 
 type P = { size?: number; className?: string };
 
@@ -227,7 +227,7 @@ export function RoleIcon({ role, ...p }: P & { role: Role | string | null }) {
     case "trash": return <IconTrash {...p} />;
     case "spam": return <IconSpam {...p} />;
     case "label": return <IconLabel {...p} />;
-    case "snoozed": return <IconSnooze {...p} />;
+    case "snoozed": return <IconBell size={p.size ?? 16} className={p.className} />; // Reminders: the bell, like every reminder marker
     case "thinklater": return <IconThinkLater {...p} />;
     case "scheduled": return <IconScheduled {...p} />;
     default: return <IconFolder {...p} />;

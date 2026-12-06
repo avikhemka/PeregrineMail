@@ -669,7 +669,8 @@ fn regardless_reminder_fires_even_after_a_reply() {
     e.w.tick(NOW + 3600);
     let ev = e.events.take();
     assert_eq!(ev[0].items[0].reason, REASON_FOLLOW_UP);
-    assert_eq!(ev[0].items[0].sent_at, Some(NOW), "R19: 'sent 3 days ago'");
+    // Nothing of mine in the thread: the marker says "Reminder", not "No reply · sent …".
+    assert_eq!((ev[0].items[0].sent_at, ev[0].items[0].sent_by_me), (None, false));
 }
 
 /// D3 clause 5 (G4): a reply that lands on another account, naming the sent message in
@@ -773,3 +774,7 @@ fn due_reminder_waits_for_a_sync_pass() {
 // Think later (docs/focus-mode.md §5), with the helpers above.
 #[path = "thinklater_tests.rs"]
 mod thinklater_tests;
+
+// Remind me (docs/remind-me.md), with the helpers above.
+#[path = "remind_tests.rs"]
+mod remind_tests;

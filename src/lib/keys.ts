@@ -432,17 +432,18 @@ export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.translate", title: "Translate conversation", keys: ["shift+t"], group: "AI" },
 ];
 
-/** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */
+/** M4: Remind me (SNZ-1..6, docs/remind-me.md; ids keep "snooze"), send later (SND-2/3), splits (SPL-1/4). */
 export const M4_COMMANDS: CommandDef[] = [
-  { id: "snooze.open", title: "Snooze…", keys: ["h"], group: "Triage" },
-  { id: "snooze.cancel", title: "Unsnooze (in Snoozed)", keys: ["backspace"], group: "Triage" },
-  { id: "go.snoozed", title: "Go to Reminders (snoozed and reminders)", keys: ["g h"], group: "Go to" },
+  { id: "snooze.open", title: "Remind me…", keys: ["h"], group: "Triage" },
+  { id: "snooze.cancel", title: "Remove reminder (in Reminders)", keys: ["backspace"], group: "Triage" },
+  { id: "go.snoozed", title: "Go to Reminders", keys: ["g h"], group: "Go to" },
   { id: "go.scheduled", title: "Go to Scheduled", keys: ["g o"], group: "Go to" },
   { id: "scheduled.cancel", title: "Cancel scheduled send (in Scheduled)", keys: ["backspace"], group: "Compose" },
   { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
-  { id: "composer.remind", title: "Remind me… (again: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
-  { id: "remind.open", title: "Remind me…", group: "Triage" },
+  { id: "composer.remind", title: "Remind me… (again or Tab: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
+  // Before 0.2.18 the palette's own "Remind me…"; now a hidden alias of snooze.open (user keymaps).
+  { id: "remind.open", title: "Remind me… (alias of H)", group: "Triage" },
   { id: "settings.reminders", title: "Settings: Reminders", group: "Settings" },
   { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
   { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },

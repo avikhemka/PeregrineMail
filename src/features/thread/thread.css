@@ -52,7 +52,7 @@
   gap: var(--s-3);
 }
 
-/* Triage buttons (Done, Snooze, Move, Star, Trash): quiet icons, the key in the tooltip. */
+/* Triage buttons (Done, Remind me, Move, Star, Trash): quiet icons, the key in the tooltip. */
 .tv-actions {
   display: inline-flex;
   align-items: center;

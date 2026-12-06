@@ -59,7 +59,7 @@ async function snoozeTop(app, n, presets = []) {
     await app.press("h");
     await waitFor(app, async () => (await alerts(app)).when, "snooze picker open");
     await app.press(`mod+${presets[i] ?? "1"}`);
-    await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
+    await app.until((x) => !x.dialogs.some((d) => /^Remind me/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
     snoozed.push(row);
   }
   return snoozed;
@@ -619,7 +619,7 @@ test("Snooze picker: J/K/↓/↑/Tab stay in the picker; Esc closes it and nothi
   assert.equal(s.cursor.id, before.cursor.id);
   await app.press("g h");
   await app.until((x) => x.title === "Reminders", "Snoozed");
-  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("Nothing snoozed, no reminders."))), "Snoozed is empty");
+  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("No reminders."))), "Snoozed is empty");
 });
 
 test("Composer: J, K, Enter, G-sequences, Tab never reach the list or switch views (focus in a field or on a button); Esc closes it keeping the draft", { covers: ["nav.down@composer", "nav.up@composer", "nav.back@composer", ...GO.map(([id]) => `${id}@composer`), "split.next@composer", "split.prev@composer"], query: { splits: null } }, async (app) => {

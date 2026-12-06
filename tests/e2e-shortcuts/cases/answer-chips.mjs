@@ -11,11 +11,6 @@
 
 import { test, assert } from "../lib/harness.mjs";
 
-// Send flow (0.2.16): with "Send and mark done" on (the default), ⌘↵ on a reply also marks the
-// conversation done and moves on. Cases that watch the chip row after sending turn it off, so
-// ⌘↵ just sends and the conversation stays on screen.
-const stayOnSend = (values) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values }));
-const STAY = { init: stayOnSend, initArg: { "compose.sendAndMarkDone": false } };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const Q = { chips: "1" };
@@ -136,7 +131,7 @@ async function chipKeysInert(app, what, keys = CHIP_KEYS) {
 
 // ── picking ─────────────────────────────────────────────────────────────
 
-test("1 on a prepared chip: Reply all opens with the finished reply in the same step (no request); ⌘↵ queues it and the row reads 'You replied…'", { ...STAY, query: Q, covers: ["chips.pick1@chips", "chips.pick1@ai-summary"] }, async (app) => {
+test("1 on a prepared chip: Reply all opens with the finished reply in the same step (no request); ⌘↵ queues it and the row reads 'You replied…'", { query: Q, covers: ["chips.pick1@chips", "chips.pick1@ai-summary"] }, async (app) => {
   let s = await openFixture(app);
   assert.equal(s.chips.length, 4);
   assert.deepEqual(s.chips.map((c) => c.marker), ["•", "?", "→", null]);
@@ -156,7 +151,8 @@ test("1 on a prepared chip: Reply all opens with the finished reply in the same 
   // The signature and the quote come after the draft, once.
   await sleep(200);
   assert.equal(await app.eval(() => document.querySelectorAll("section.composer .ed-body [data-peregrine-quote]").length), 1, "one quote");
-  await app.press("mod+enter");
+  // ⌘⇧↵: send and stay (⌘↵ marks the conversation done and opens the next, CMP-8).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: the row is quiet");
   assert.match(s.rowText, /You replied just now/);
 });
@@ -475,7 +471,7 @@ test("⌘Z right after a prepared draft lands removes the whole draft in one ste
   assert.doesNotMatch(s.composer.status ?? "", /Draft removed/);
 });
 
-test("Send later on a chip draft with a blank: the first time picked holds it ('choose the time again'); the second schedules", { ...STAY, query: Q }, async (app) => {
+test("Send later on a chip draft with a blank: the first time picked holds it ('choose the time again'); the second schedules", { query: Q }, async (app) => {
   await openFixture(app);
   await app.press("2");
   await cpUntil(app, (x) => x.question?.focused, "question");
@@ -488,13 +484,14 @@ test("Send later on a chip draft with a blank: the first time picked holds it ('
   assert.ok(s.composer, "not scheduled");
   await app.press("mod+shift+l");
   await app.page.waitForSelector("[role=dialog].when");
-  await app.press("mod+1");
+  // ⌘⇧↵ on the first preset: schedule and stay on the conversation (⌘↵'s mark done would move on).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer, "scheduled");
   // The row says it is scheduled, not that he replied.
   s = await cpUntil(app, (x) => /Reply scheduled for/.test(x.rowText ?? ""), "row: scheduled");
 });
 
-test("Undo send: the row is live again and the draft reopens with its chip status and two-step ⌘↵", { ...STAY, query: Q }, async (app) => {
+test("Undo send: the row is live again and the draft reopens with its chip status and two-step ⌘↵", { query: Q }, async (app) => {
   await openFixture(app);
   await app.press("2");
   await cpUntil(app, (x) => x.question?.focused, "question");
@@ -502,7 +499,7 @@ test("Undo send: the row is live again and the draft reopens with its chip statu
   await cpUntil(app, (x) => x.composer?.phase === "flags", "one blank", 6000);
   await app.press("mod+enter");
   await cpUntil(app, (x) => /1 blank left/.test(x.composer?.confirm ?? ""), "held once");
-  await app.press("mod+enter");
+  await app.press("mod+shift+enter"); // send and stay on the conversation (⌘↵ would move on)
   await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: You replied");
   await app.press("z");
   let s = await cpUntil(app, (x) => x.composer, "undone: the draft reopened", 4000);
