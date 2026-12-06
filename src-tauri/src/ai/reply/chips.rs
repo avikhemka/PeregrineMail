@@ -184,14 +184,87 @@ pub struct WireChip {
     pub risk: String,
 }
 
+/// Heads-first reply shape (docs/ai-speed-and-cost.md §2.3): what he looks at, first in the
+/// reply, so a chip can be painted as soon as its ~40 tokens have arrived.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WireHead {
+    #[serde(deserialize_with = "lenient_string")]
+    pub label: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub intent: String,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub p: f64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub mode: String,
+    /// The kind of the one question this chip will ask ("none" when it asks nothing).
+    #[serde(deserialize_with = "lenient_string")]
+    pub needs_kind: String,
+}
+
+/// The plan of `heads[i]`, last in the reply.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WirePlan {
+    #[serde(deserialize_with = "lenient_strings")]
+    pub to: Vec<String>,
+    #[serde(deserialize_with = "lenient_strings")]
+    pub add_cc: Vec<String>,
+    #[serde(deserialize_with = "lenient_strings")]
+    pub drop_cc: Vec<String>,
+    pub answers: Vec<WireAnswer>,
+    pub brief: WireBrief,
+    #[serde(deserialize_with = "lenient_needs")]
+    pub needs: Option<WireNeeds>,
+    #[serde(deserialize_with = "lenient_string")]
+    pub risk: String,
+}
+
+impl WireChip {
+    /// `heads[i]` joined with `plans[i]` (a missing plan: the head alone).
+    pub fn join(h: &WireHead, p: Option<&WirePlan>) -> Self {
+        let p = p.cloned().unwrap_or_default();
+        WireChip {
+            label: h.label.clone(),
+            intent: h.intent.clone(),
+            p: h.p,
+            mode: h.mode.clone(),
+            to: p.to,
+            add_cc: p.add_cc,
+            drop_cc: p.drop_cc,
+            answers: p.answers,
+            brief: p.brief,
+            needs: p.needs,
+            risk: p.risk,
+        }
+    }
+}
+
+/// The chips call's reply. The current shape is heads-first (`heads`, `language`, `no_reply`,
+/// `asks`, `plans`); sets recorded in the older one-array shape (`chips`) still parse. After
+/// [`parse`], `chips` always holds the joined chips.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WireSet {
+    /// How many asks are open (written before the heads so the model counts them before it
+    /// picks the chips; not used locally, any JSON value is accepted).
+    pub n_asks: serde_json::Value,
+    pub heads: Vec<WireHead>,
     #[serde(deserialize_with = "lenient_string")]
     pub language: String,
     pub no_reply: WireNoReply,
     pub asks: Vec<WireAsk>,
+    pub plans: Vec<WirePlan>,
     pub chips: Vec<WireChip>,
+}
+
+impl WireSet {
+    fn joined(mut self) -> Self {
+        if self.chips.is_empty() && !self.heads.is_empty() {
+            self.chips = self.heads.iter().enumerate().map(|(i, h)| WireChip::join(h, self.plans.get(i))).collect();
+        }
+        self
+    }
 }
 
 fn trailing_commas() -> &'static Regex {
@@ -204,7 +277,7 @@ fn trailing_commas() -> &'static Regex {
 pub fn parse(text: &str) -> Result<WireSet, String> {
     let t = text.trim();
     if let Ok(v) = serde_json::from_str::<WireSet>(t) {
-        return Ok(v);
+        return Ok(v.joined());
     }
     let unfenced = t.trim_start_matches("```json").trim_start_matches("```JSON").trim_start_matches("```").trim_end_matches("```").trim();
     let body = match (unfenced.find('{'), unfenced.rfind('}')) {
@@ -212,7 +285,7 @@ pub fn parse(text: &str) -> Result<WireSet, String> {
         _ => return Err("no JSON object".into()),
     };
     let fixed = trailing_commas().replace_all(body, "$1");
-    serde_json::from_str::<WireSet>(&fixed).map_err(|e| format!("invalid JSON at line {} column {}", e.line(), e.column()))
+    serde_json::from_str::<WireSet>(&fixed).map(WireSet::joined).map_err(|e| format!("invalid JSON at line {} column {}", e.line(), e.column()))
 }
 
 // ------------------------------------------------------------------ stored shape
@@ -1474,6 +1547,7 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64, languag
                 ..Default::default()
             })
             .collect(),
+        ..Default::default()
     };
     let mut s = validate(&wire, ctx, now);
     for b in s.briefs.values_mut() {
@@ -1482,6 +1556,218 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64, languag
     }
     s
 }
+
+// ------------------------------------------------------------------ streaming (ai-speed §2.3)
+
+/// Whether heads may be painted before the set is complete: not when a local risk flag is set
+/// before the call, since rule 10 ("the first chip verifies, no chip approves") is a whole-set
+/// rule (docs/ai-speed-and-cost.md §2.3).
+pub fn may_stream(risk: &RiskFlags) -> bool {
+    !(risk.bank_change || risk.lookalike.is_some() || risk.new_sender_money)
+}
+
+/// Head-level validation of one streamed head (≤ 0.5 ms): label rules (cleaned, clipped, not
+/// generic, not a duplicate of a painted one), intent, mode, and the mode's default recipients.
+/// The chip has no plan yet: its brief is marked `lite`, so a pick before the plan arrives
+/// drafts with `plan: true`. None = not paintable.
+pub fn head_chip(h: &WireHead, ctx: &ValidateCtx<'_>, painted: &[AiChip]) -> Option<(AiChip, Brief)> {
+    if painted.len() >= MAX_CHIPS {
+        return None;
+    }
+    let label = clip_words(&clean_text(&h.label), LABEL_MAX);
+    if label.is_empty() || is_generic(&label) || painted.iter().any(|c| norm_label(&c.label) == norm_label(&label)) {
+        return None;
+    }
+    let intent = parse_intent(&h.intent);
+    let mode = parse_mode(&h.mode, intent);
+    let mut diag = Diag::default();
+    let r = resolve_recipients(&WireChip::default(), mode, intent, ctx, &mut diag);
+    if r.to.is_empty() {
+        return None;
+    }
+    let f = ctx.facts;
+    let needs = head_need(&h.needs_kind, &label);
+    let chip = AiChip {
+        id: chip_id(intent, &label, &[]),
+        label,
+        intent,
+        p: h.p.clamp(0.0, 1.0),
+        mode,
+        to: r.to.iter().map(|e| person(e, f, ctx.org_people)).collect(),
+        cc: r.cc.iter().map(|e| person(e, f, ctx.org_people)).collect(),
+        gist: String::new(),
+        why: None,
+        answers: Vec::new(),
+        needs,
+        combine: false,
+        risk: AiChipRisk::Low,
+        prepared: None,
+        draft_id: None,
+    };
+    Some((chip, Brief { lite: true, ..Default::default() }))
+}
+
+/// A streamed head that says it needs a fact only he has (`needs_kind` other than "none") asks
+/// before it drafts, as a lite chip does ("ask, don't guess"): the question is built locally
+/// from the kind and the label until the plan brings the model's own.
+fn head_need(needs_kind: &str, label: &str) -> Option<AiChipNeed> {
+    let k = needs_kind.trim().to_ascii_lowercase();
+    if k.is_empty() || k == "none" || k == "null" {
+        return None;
+    }
+    // A choice has no options yet: asked as text.
+    let kind = match parse_need_kind(&k) {
+        AiNeedKind::Choice => AiNeedKind::Text,
+        x => x,
+    };
+    let slot = if kind == AiNeedKind::Text { "answer" } else { need_kind_id(kind) };
+    let l = label.trim_end_matches(['…', '.', ' ']);
+    let q = format!("What should it say for “{l}”?");
+    Some(AiChipNeed { question: clip_words(&q, QUESTION_MAX), kind, slot: slot.into(), options: Vec::new() })
+}
+
+/// A head that agrees, approves or pays (by intent, or by a label that approves or pays and
+/// does not hold back). While the reply streams, such a head is painted only once a head that
+/// declines, holds or sets a condition has arrived (ai-speed §2.3, rule 10's whole-set check).
+pub fn head_agrees(c: &AiChip) -> bool {
+    !dissents(c.intent) && (matches!(c.intent, AiChipIntent::Approve | AiChipIntent::Confirm | AiChipIntent::AnswerAll) || says_pay(&c.label) && !holds_back(&c.label))
+}
+
+/// The slot keeper (§2.3): a painted chip the final validation dropped because it agrees or pays
+/// is replaced by a local "hold" chip to the same people, planned at draft time, so the chips
+/// after it keep their digits.
+fn hold_chip(pc: &AiChip, taken: &[AiChip]) -> (AiChip, Brief) {
+    let label = ["Hold for now", "Not decided yet", "Wait before deciding"]
+        .into_iter()
+        .find(|l| !taken.iter().any(|c| norm_label(&c.label) == norm_label(l)))
+        .unwrap_or("Hold for now")
+        .to_string();
+    let chip = AiChip {
+        id: chip_id(AiChipIntent::Defer, &label, &[]),
+        label,
+        intent: AiChipIntent::Defer,
+        p: 0.0,
+        mode: pc.mode,
+        to: pc.to.clone(),
+        cc: pc.cc.clone(),
+        gist: String::new(),
+        why: None,
+        answers: Vec::new(),
+        needs: None,
+        combine: false,
+        risk: AiChipRisk::Low,
+        prepared: None,
+        draft_id: None,
+    };
+    let brief = Brief { lite: true, stance: "Say the reader is not ready to decide yet and will come back on it; promise nothing.".into(), ..Default::default() };
+    (chip, brief)
+}
+
+/// Slot stability (§2.3): the final validated set keeps every chip already painted in the slot
+/// it was painted in. A final chip matching a painted one (same label, else same intent) takes
+/// that slot and that chip's id (so a composer opened on it stays valid); a painted chip the
+/// validation dropped stays as it was, planned at draft time, unless it agrees, approves or pays
+/// (the whole-set safety rules win): then its slot takes another chip of the set (one that holds
+/// back first), else a local hold chip when chips follow it, so no later digit moves. Chips not
+/// painted are appended up to four. A quiet set is left as validated.
+///
+/// Returns, for each chip now in the set, its position in the validated order (None: a painted
+/// or local chip validation did not produce). [`validated_order`] puts the set back in that
+/// order for storing: the painted order is for the open view only, and the learned ranking
+/// applies from the next open.
+pub fn stabilize(stored: &mut StoredChipSet, painted: &[(AiChip, Brief)]) -> Vec<Option<usize>> {
+    if painted.is_empty() || stored.set.quiet.is_some() {
+        return (0..stored.set.chips.len()).map(Some).collect();
+    }
+    let mut rest: Vec<(usize, AiChip)> = std::mem::take(&mut stored.set.chips).into_iter().enumerate().collect();
+    let mut slots: Vec<Option<(usize, AiChip)>> = vec![None; painted.len()];
+    // Labels first, then intents, so a relabelled chip does not steal another's slot.
+    for pass in 0..2 {
+        for (i, (pc, _)) in painted.iter().enumerate() {
+            if slots[i].is_some() {
+                continue;
+            }
+            let hit = rest.iter().position(|(_, c)| if pass == 0 { norm_label(&c.label) == norm_label(&pc.label) } else { c.intent == pc.intent });
+            if let Some(k) = hit {
+                let (at, mut c) = rest.remove(k);
+                if c.id != pc.id {
+                    if let Some(b) = stored.briefs.remove(&c.id) {
+                        stored.briefs.insert(pc.id.clone(), b);
+                    }
+                    if let Some(sc) = stored.scores.remove(&c.id) {
+                        stored.scores.insert(pc.id.clone(), sc);
+                    }
+                    c.id = pc.id.clone();
+                }
+                c.label = pc.label.clone();
+                slots[i] = Some((at, c));
+            }
+        }
+    }
+    let asks = stored.set.asks.clone();
+    let n = slots.len();
+    let mut chips: Vec<AiChip> = Vec::new();
+    let mut order: Vec<Option<usize>> = Vec::new();
+    for (i, s) in slots.into_iter().enumerate() {
+        match s {
+            Some((at, c)) => {
+                chips.push(c);
+                order.push(Some(at));
+            }
+            None => {
+                let (pc, pb) = &painted[i];
+                let agrees = matches!(pc.intent, AiChipIntent::Approve | AiChipIntent::Confirm | AiChipIntent::AnswerAll);
+                if agrees || approves_or_pays(pc, Some(pb), &asks) {
+                    // Its digit is kept: another chip of the set, one that holds back first.
+                    if let Some(k) = rest.iter().position(|(_, c)| dissents(c.intent)).or((!rest.is_empty()).then_some(0)) {
+                        let (at, c) = rest.remove(k);
+                        chips.push(c);
+                        order.push(Some(at));
+                    } else if i + 1 < n {
+                        let (hc, hb) = hold_chip(pc, &chips);
+                        stored.briefs.insert(hc.id.clone(), hb);
+                        chips.push(hc);
+                        order.push(None);
+                    }
+                    continue;
+                }
+                stored.briefs.insert(pc.id.clone(), pb.clone());
+                chips.push(pc.clone());
+                order.push(None);
+            }
+        }
+    }
+    for (at, c) in rest {
+        if chips.len() >= MAX_CHIPS {
+            stored.briefs.remove(&c.id);
+            stored.scores.remove(&c.id);
+            continue;
+        }
+        chips.push(c);
+        order.push(Some(at));
+    }
+    stored.set.chips = chips;
+    order
+}
+
+/// The set as [`stabilize`] left it, back in the validated order (chips validation did not
+/// produce last, in their painted order): what is stored, so the next open shows the ranked
+/// order.
+pub fn validated_order(stored: &mut StoredChipSet, order: &[Option<usize>]) {
+    if order.len() != stored.set.chips.len() {
+        return;
+    }
+    let mut v: Vec<(usize, AiChip)> = std::mem::take(&mut stored.set.chips)
+        .into_iter()
+        .zip(order)
+        .enumerate()
+        .map(|(i, (c, o))| (o.unwrap_or(usize::MAX / 2 + i), c))
+        .collect();
+    v.sort_by_key(|(k, _)| *k);
+    stored.set.chips = v.into_iter().map(|(_, c)| c).collect();
+}
+
+pub mod stream;
 
 #[cfg(test)]
 mod tests;

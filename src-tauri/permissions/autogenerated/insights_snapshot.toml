@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-insights-snapshot"
+description = "Enables the insights_snapshot command without any pre-configured scope."
+commands.allow = ["insights_snapshot"]
+
+[[permission]]
+identifier = "deny-insights-snapshot"
+description = "Denies the insights_snapshot command without any pre-configured scope."
+commands.deny = ["insights_snapshot"]

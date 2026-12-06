@@ -1,11 +1,13 @@
 // Settings → AI → "Model for each job": resolution helpers, the rows (set, reset, stale warning,
 // provider switch), the summary card's model, the setting's validation and the browser mock.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { AiCachedSummary, AiModel, AiStarted, AiStatus, ThreadDetail } from "../../lib/api";
+import { api, type AiCachedSummary, type AiModel, type AiStarted, type AiStatus, type ThreadDetail } from "../../lib/api";
+import { showToast } from "../../app/toasts";
 import { JobModelsView } from "./JobModels";
 import { CLAUDE_MODELS, installAiMock } from "./mockAi";
-import { AI_JOBS, jobChoice, jobModel, jobModelInput, jobRows, resetJobModelsInput } from "./settingsForm";
+import { AI_JOBS, jobChoice, jobModel, jobModelInput, jobRows, recommendedInput, resetJobModelsInput, restoreInput } from "./settingsForm";
+import { applyRecommendedModels, recommendedState, useMyDefaultModel } from "./recommended";
 import { validateSetting } from "../settings/schema";
 
 const OR_MODELS: AiModel[] = [
@@ -137,6 +139,119 @@ describe("Per job (Settings › AI)", () => {
     const s = status();
     find(JobModelsView({ provider: "openrouter", defaultModel: "openai/gpt-5-mini", rows: jobRows(s, "openrouter", OR_MODELS), models: OR_MODELS, onPick: () => {}, onReset }))?.props?.onClick?.();
     expect(onReset).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("recommended models (ai-speed §6)", () => {
+  const FAST = "claude-haiku-5-5";
+  const STRONG = "claude-sonnet-5-5";
+  const table = Object.fromEntries(AI_JOBS.map((j) => [j.id, ["draft", "ask", "style", "reply-draft"].includes(j.id) ? STRONG : FAST]));
+  const ant = (over: Partial<AiStatus> = {}, jobModels: Record<string, string> = {}): AiStatus => ({
+    configured: true,
+    defaultModel: "claude-opus-5-5",
+    perAccountEnabled: {},
+    provider: "anthropic",
+    providers: { anthropic: { configured: true, defaultModel: "claude-opus-5-5", jobModels, recommended: table }, openrouter: { configured: false, defaultModel: null, recommended: {} } },
+    ...over,
+  });
+
+  it("resolution: a job's own choice, else the preset's model while it is on, else the default", () => {
+    expect(jobModel(ant(), "anthropic", "chips")).toBe("claude-opus-5-5");
+    const on = ant({ modelPreset: "recommended" }, { ask: "claude-opus-5-5" });
+    expect(jobModel(on, "anthropic", "chips")).toBe(FAST);
+    expect(jobModel(on, "anthropic", "draft")).toBe(STRONG);
+    expect(jobModel(on, "anthropic", "ask")).toBe("claude-opus-5-5");
+  });
+
+  it("the button's state, the rows' text, and the inputs for set and undo", () => {
+    expect(recommendedState(ant())).toBe("off");
+    expect(recommendedState(ant({ modelPreset: "recommended" }))).toBe("on");
+    expect(recommendedState(ant({ modelPreset: "recommended" }, { ask: "claude-opus-5-5" }))).toBe("off");
+    expect(recommendedState(ant({ provider: "openrouter" }))).toBe("unavailable");
+    expect(recommendedState(ant({ configured: false }))).toBe("unavailable");
+    const on = ant({ modelPreset: "recommended" }, { ask: "claude-opus-5-5" });
+    const models = CLAUDE_MODELS;
+    const html = renderToStaticMarkup(<JobModelsView provider="anthropic" defaultModel="claude-opus-5-5" rows={jobRows(on, "anthropic", models)} models={models} recommended="off" onRecommend={() => {}} onPick={() => {}} onReset={() => {}} />);
+    expect(html).toContain("Use recommended models");
+    expect(html).toContain("Recommended · Claude Haiku 5.5");
+    expect(html).toContain("differs from recommended");
+    const inert = renderToStaticMarkup(<JobModelsView provider="anthropic" defaultModel="claude-opus-5-5" rows={jobRows(ant({ modelPreset: "recommended" }), "anthropic", models)} models={models} recommended="on" onPick={() => {}} onReset={() => {}} />);
+    expect(inert).toContain("Recommended models are on");
+    expect(inert).toMatch(/<button[^>]*disabled/);
+    expect(recommendedInput("anthropic")).toEqual({ ...resetJobModelsInput("anthropic"), modelPreset: "recommended" });
+    expect(restoreInput("anthropic", "custom", { ask: "claude-opus-5-5" }).jobModels?.ask).toBe("claude-opus-5-5");
+    expect(restoreInput("anthropic", undefined, {}).modelPreset).toBe("custom");
+  });
+});
+
+describe("recommended models: the way back and Z (ai-speed §6.2)", () => {
+  const table = Object.fromEntries(AI_JOBS.map((j) => [j.id, ["draft", "ask", "style", "reply-draft"].includes(j.id) ? "claude-sonnet-5-5" : "claude-haiku-5-5"]));
+  const ant = (over: Partial<AiStatus> = {}): AiStatus => ({
+    configured: true,
+    defaultModel: "claude-opus-5-5",
+    perAccountEnabled: {},
+    provider: "anthropic",
+    providers: { anthropic: { configured: true, defaultModel: "claude-opus-5-5", jobModels: {}, recommended: table }, openrouter: { configured: false, defaultModel: null, recommended: {} } },
+    ...over,
+  });
+  type Fake = { key: string; target: unknown; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean; isComposing: boolean; prevented: boolean; preventDefault(): void; stopImmediatePropagation(): void };
+  let fns: { type: string; f: (e: Fake) => void }[] = [];
+  const press = (target: unknown = null, key = "z"): Fake => {
+    const e: Fake = { key, target, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, prevented: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} };
+    for (const x of fns.filter((x) => x.type === "keydown")) x.f(e);
+    return e;
+  };
+  beforeEach(() => {
+    fns = [];
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, f: (e: Fake) => void) => fns.push({ type, f }),
+      removeEventListener: (type: string, f: (e: Fake) => void) => (fns = fns.filter((x) => !(x.type === type && x.f === f))),
+    });
+    vi.spyOn(api, "aiStatus").mockResolvedValue(ant());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("Z undoes once; never from a text field; not after another key or a newer undoable toast", async () => {
+    const set = vi.spyOn(api, "aiSettingsSet").mockResolvedValue(undefined);
+    expect(await applyRecommendedModels(ant())).toBe(true);
+    expect(set).toHaveBeenCalledTimes(1);
+    // A modifier alone changes nothing; Z undoes, once.
+    press(null, "Shift");
+    expect(press().prevented).toBe(true);
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(set.mock.calls[1][0].modelPreset).toBe("custom");
+    press();
+    expect(set).toHaveBeenCalledTimes(2);
+    // In a field: Z is a letter, and Z is given back to the app from then on.
+    expect(await applyRecommendedModels(ant())).toBe(true);
+    expect(press({ tagName: "INPUT" }).prevented).toBe(false);
+    expect(press().prevented).toBe(false);
+    expect(set).toHaveBeenCalledTimes(3);
+    // Another key first (E may have archived a row, with no toast): Z is the app's undo.
+    expect(await applyRecommendedModels(ant())).toBe(true);
+    press(null, "e");
+    expect(press().prevented).toBe(false);
+    expect(set).toHaveBeenCalledTimes(4);
+    // Again, then a newer undoable action: its toast owns Z from then on.
+    expect(await applyRecommendedModels(ant())).toBe(true);
+    showToast({ text: "Archived", keys: ["Z"], keysLabel: "to undo", ttl: 5000 });
+    expect(press().prevented).toBe(false);
+    expect(set).toHaveBeenCalledTimes(5);
+  });
+
+  it("Use my default model: the preset off, the per-job choices left alone; the button shows only with the preset on", async () => {
+    const set = vi.spyOn(api, "aiSettingsSet").mockResolvedValue(undefined);
+    expect(await useMyDefaultModel()).toBe(true);
+    expect(set).toHaveBeenCalledWith({ modelPreset: "custom" });
+    const rows = jobRows(ant({ modelPreset: "recommended" }), "anthropic", CLAUDE_MODELS);
+    const on = renderToStaticMarkup(<JobModelsView provider="anthropic" defaultModel="claude-opus-5-5" rows={rows} models={CLAUDE_MODELS} recommended="on" presetOn onUseDefault={() => {}} onPick={() => {}} onReset={() => {}} />);
+    expect(on).toContain("Use my default model");
+    expect(on).toContain("Choosing a Model above also turns this off.");
+    const off = renderToStaticMarkup(<JobModelsView provider="anthropic" defaultModel="claude-opus-5-5" rows={jobRows(ant(), "anthropic", CLAUDE_MODELS)} models={CLAUDE_MODELS} recommended="off" onPick={() => {}} onReset={() => {}} />);
+    expect(off).not.toContain("Use my default model");
   });
 });
 

@@ -145,9 +145,9 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   };
   useCommand("nav.down", () => step(1), keys);
   useCommand("nav.up", () => step(-1), keys);
-  // Enter edits (which takes the send out of the outbox); Space, thread.open's other key, is a
-  // look elsewhere and must never un-schedule a send by accident, so it is inert here.
-  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : doEdit(cur)), keys);
+  // Enter edits (which takes the send out of the outbox); Space and O, thread.open's other keys,
+  // are a look elsewhere and must never un-schedule a send by accident, so they are inert here.
+  useCommand("thread.open", () => (keymap.currentChord === "space" || keymap.currentChord === "o" ? false : doEdit(cur)), keys);
   useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
   useCommand("scheduled.cancel", () => (editing.current ? true : doCancel(cur)), keys);
   useCommand("scheduled.sendNow", keyNow, keys);

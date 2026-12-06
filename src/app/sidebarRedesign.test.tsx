@@ -356,10 +356,13 @@ describe("fold persistence", () => {
 });
 
 describe("chord hint", () => {
-  it("is generated from the keymap: only Focus with the sidebar on screen, every jump in focus mode", () => {
-    expect(chordOptions(true)).toEqual([{ key: "F", title: "Focus mode" }]);
+  it("is generated from the keymap: only what has no sidebar row (Focus, Insights) with the sidebar on screen, every jump in focus mode", () => {
+    expect(chordOptions(true)).toEqual([
+      { key: "F", title: "Focus mode" },
+      { key: "Y", title: "Insights" },
+    ]);
     const all = chordOptions(false);
-    expect(all.map((o) => o.title)).toEqual(expect.arrayContaining(["Inbox", "Trash", "Spam", "Reminders", "Think later", "Scheduled", "All mail", "Focus mode"]));
+    expect(all.map((o) => o.title)).toEqual(expect.arrayContaining(["Inbox", "Trash", "Spam", "Reminders", "Think later", "Scheduled", "All mail", "Focus mode", "Insights"]));
     expect(all.find((o) => o.title === "Trash")?.key).toBe("#");
     expect(all.some((o) => o.title === "Snoozed")).toBe(false);
   });

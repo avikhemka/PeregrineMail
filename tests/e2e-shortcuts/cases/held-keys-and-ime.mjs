@@ -568,7 +568,8 @@ test("Shortcut recorder: a held key records once (Y, not Y Y Y)", { covers: ["se
   await hold(app, "y", 4, 60);
   await app.page.waitForSelector(`${row}.is-changed:not(.is-recording)`, { timeout: 3000 });
   const chips = await app.eval((sel) => [...document.querySelectorAll(`${sel} .set-key-btn`)].map((b) => b.textContent.trim()), row);
-  assert.deepEqual(chips, ["Y"], `recorded ${JSON.stringify(chips)}`);
+  // The recorder replaces the clicked shortcut (⌘B, the first); ⌘\ stays.
+  assert.deepEqual(chips, ["Y", "⌘\\"], `recorded ${JSON.stringify(chips)}`);
 });
 
 // ── composer: wrong-From confirmation (CMP-10) ──────────────────────────

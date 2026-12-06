@@ -1319,10 +1319,14 @@ server-side-fallback-2026-07-01`. Body: `{model, max_tokens, stream: true, syste
 message becomes `system`; with AI-6 voice samples (a large stable prefix) it is
 `[{type: "text", text, cache_control: {type: "ephemeral"}}]`, else a plain string; volatile
 content (the thread, the question, ask's date) is in the user message after it. Never sent:
-`temperature`, `top_p`, `top_k` (400 on this API version), `thinking` (adaptive and on by
-default; its text is omitted), an assistant prefill. `max_tokens` = 64,000, capped by the
-model's own `max_tokens` from the model list (thinking shares it), so `AiPreview.maxTokens` is
-64,000 on the Claude API. Effort is a fixed constant per feature (`provider.rs`): `low` for edits
+`temperature`, `top_p`, `top_k` (400 on this API version), an assistant prefill. `thinking` is
+adaptive and on by default (its text is omitted); since 6 Dec 2026 (docs/ai-speed-and-cost.md
+§3.2) a short structured job turns it off where the model allows (`anthropic::thinking_param`:
+Haiku 5.5 `disabled`, Sonnet 5.5 `between_tools`, others leave the field out): the automatic line
+and category, translate and edit always; chips and the reply check only on a Haiku model.
+`max_tokens` (`anthropic::job_max_tokens`) is the job's own reply budget when thinking is really
+off, else the budget plus 16,000 of room for thinking; always capped by the model's own
+`max_tokens` from the model list. (Before: 64,000 for every job.) Effort is a fixed constant per feature (`provider.rs`): `low` for edits
 and summaries, `medium` for drafts and ask; `output_config` is left out only for a model whose
 `capabilities.effort.supported` in the model list is false (older models reject it). Stream: SSE `message_start` (input + cache tokens),
 `content_block_start` / `content_block_delta` / `content_block_stop`, `message_delta`
@@ -1537,8 +1541,10 @@ nothing else in the composer changes.
 Context. Thread context comes from `Db::thread_get`: each non-draft message as
 `From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
 the body isn't downloaded). Budget = model context (from the cached model list; 16,384 if
-unknown) − `max_tokens` − fixed prompt − 256, capped at 24,000 tokens; tokens are estimated as
-chars/4. Newest messages win; older ones are dropped (`[N earlier message(s) omitted]`) and a
+unknown) − `max_tokens` − fixed prompt − 256, capped at 24,000 tokens; tokens are estimated per
+run of script (`context::estimate_tokens`, since 6 Dec 2026: about 3 characters a token for Latin
+text, 1.5 for Devanagari and other Indic scripts; before, chars/4). It is still an estimate:
+self-calibration against reported usage is not built. Newest messages win; older ones are dropped (`[N earlier message(s) omitted]`) and a
 message that doesn't fit is cut with `[…]`. Every action refuses when the relevant account
 (the draft's account, the thread's account, or the edit's optional `accountId`) has AI off.
 
@@ -1584,8 +1590,9 @@ samples ≤ 700 chars (≤ 22,000 in all; no `to=` labels, though names inside t
 punctuation/emoji, recurring phrases, languages, register by kind of recipient); temperature
 0.3 (OpenRouter), effort medium (Claude API), max 900. The result fills the Settings box for
 the user to edit and Save. Temperatures and these `max_tokens` are what OpenRouter
-gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
-(the reply budgets above still size the thread context).
+gets; the Claude API gets no temperature, the per-job `max_tokens` above (budget, plus 16,000
+when the model may think) and the per-feature effort instead (the reply budgets above still size
+the thread context).
 
 ### AI bar v3 (owner request, 4 Dec 2026; `src/features/ai/{AiComposer.tsx,bar.ts,insert.ts}`, `ai_rewrite`)
 
@@ -1828,7 +1835,7 @@ working, 2 min idle, 5 min off/paused, 15 min at the cap.
 
 Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
 temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
-words), thread context ≤ 6 000 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
+words), thread context `context::fit_line` (since 6 Dec 2026, docs/ai-speed-and-cost.md §4.1: the newest four messages in full, the newest up to 4,000 characters keeping its start and end, older ones as one-line stubs, an older open ask kept in full when there is room, 8,000 characters at most; `fit_thread` at the old 6 000-token budget when the model's room is smaller), the system prompt cached when it is at least 512 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
 (≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
 ≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
 `response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API
@@ -3680,12 +3687,27 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   (`Workflow::tick`) marks them back without a `snooze:returned` event (no notification). A reply
   from someone else (`is_human_reply_from_other`, from `mail:changed`, and at launch) brings a
   parked conversation back at once.
-- **Focus queue** (`focus::focus_queue {view, skip, limit, order}`): the view's snapshot, each
-  row's signals (split feature cache: person / direct / senders and, new in features format 2,
-  `lastMessageReceivedTimestamp` / `lastMessageSentTimestamp`; `ai_cache_asks`; the READ-3 trust
-  set's sent-to counts), ranked (smart = score, then newest), cached per (view, order) for 60 s
-  for later pages (each page re-checked against the current snapshot). When split membership is
-  current, inbox threads' features need no reads at all. Starred (a rowid snapshot) is refused.
+- **Focus queue** (`focus::focus_queue {view, session, order, skip, decided, limit, from}`,
+  docs/delight-and-focus.md §3): a session made by the UI (`id`, `t0` ms, `tzOffsetMin` east of
+  UTC) is captured once: each row's signals (split feature cache: person / direct / senders /
+  times and, new in features format 3, `primary`, the latest outside sender; `ai_cache_asks`
+  read once; the READ-3 trust set) and its Smart section (Needs you, New today, This week, one
+  local month at a time; Think later: Back, On the pile). The capture is frozen in an LRU of 4
+  (no timer; `focus_end` drops it; an unknown session is captured again with the same `t0`).
+  Each order is a sort of the frozen rows (tier, sender batch, time, id), built once. Every page
+  re-checks membership against the current snapshot (I7), counts `left` per section excluding
+  `decided`, starts at `from`'s first row and reports the `span` it accounts for. Features are
+  never all-or-nothing: the last split membership supplies every id it covers even when older
+  than the data version (version-checked, only changed threads re-read); past the read cap the
+  response says `partial` and `person` / `direct` are null. `focus_counts {view, tzOffsetMin}`
+  (the inbox chip) uses the same rules at now, cached per (view, data version, local day).
+- **Activity** (`appdb/activity.rs`, migration 10, docs/delight-and-focus.md §6): `activity_count
+  (day, kind, surface, via, n)` and `activity_day` (focus sessions / ms, caught up, zeros, inbox
+  open / low / close, backlog close), counts only (no ids, subjects or addresses), 400 days.
+  `activity_bump {bump}` (the UI ledger's flush; at most once a minute it also samples the
+  unified inbox snapshot's size and backlog), `activity_summary {today, days}` (rows plus
+  caughtUpDays7, lowestSince, start, pace7), `activity_clear`. Seconds are never stored: the UI's
+  versioned time model (`features/delight/timeModel.ts`) computes them at display.
 - **UI**: `focusStore` (the walk; `FocusSession` is pure and unit-tested) and `thinkLaterStore`
   (optimistic pile; `ProjectedRows` hides parked rows from inbox views and un-parked ones from the
   pile view until the requery). The shell keeps one set of key handlers: in focus `move()` skips /
@@ -3693,5 +3715,38 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   opens the next, Z's undo branches return to the undone conversation, and with no conversation
   on screen (lining up, the end card) list keys are off (`focusIdle`) so nothing acts on the
   hidden list's cursor row.
-- **Benches**: `focus.queue_first` / `focus.queue_page` (Rust, 100k fixture), `ui.focus_decide`
-  / `ui.focus_skip` (bench/ui).
+- **Benches**: `focus.queue_first` / `focus.queue_page` / `focus.queue_reorder` /
+  `focus.counts` (Rust, 100k fixture), `activity.bump` / `activity.summary` (app DB),
+  `ui.focus_decide` / `ui.focus_skip` / `ui.focus_reorder` / `ui.focus_reorder_back` /
+  `ui.focus_section_jump` / `ui.focus_end_card` / `ui.zero_state` / `ui.week_popover` /
+  `ui.delight_overhead` (bench/ui).
+
+## Insights (`src/features/insights/`, `src-tauri/src/insights/`, `appdb/insights.rs`; docs/insights.md)
+
+Commands (all off the key path; the page is a lazy chunk preloaded at idle):
+
+| Command | Args | Returns |
+|---|---|---|
+| `insights_snapshot` | `range` | `{ json, inputs }` of `insight_snapshot['page:<range>']` (else the newest page), or null |
+| `insights_refresh` | `{ today, tz: { name, offsets: [utcFrom, minutesEast][] }, inputs, range, focusActive, knownInputs }` | `{ data: InsightsData \| null, inputs }`; null data when `knownInputs` match. Seeds `activity_rollup` once, brings `mail_day` up to date from `mail_hw − 3 days`, starts the sliced first read, writes the snapshot |
+| `insights_close` | | stops the first read at its next slice |
+| `insights_people` | `{ today }` | senders (top 8), the fewest senders that bring half (≤ 20), people replied to (top 5, latency from 5), received share by split; in memory per data version |
+| `insights_note` | `{ kind: records \| chapter \| tip \| recapWeek \| level, … }` | records merged (only better; today's may move until the day closes), a chapter (numbers and ids only), a dismissed tip, the recap week, an off stretch of `delight.level` |
+| `insights_reset` | `disable` | false: empty `mail_day` (read again next open); true: delete every derived table |
+| `insights_ai` | `{ action: preview \| send \| remove, chapterId, payload }` | the confirm sheet's provider / model / estimated cost; `send` posts the stored chapter's numbers only, keeps the text only when every number in it is in the payload |
+
+`InsightsData`: `activity` (`activity_range`: counts, daily rows, start, rollup for 400 days),
+`mail` (`mail_day`, 24 months), `records`, `chapters`, `tipsDismissed`, `offRanges`, `recapWeek`,
+`mailDone`, `mailBackTo`, `mailReady`. Every card figure is worked out in `metrics.ts`, so a range
+switch makes no bridge call. Ledger kinds `words_sent`, `chip_sent`, `chip_words`, `fix_*`,
+`summary_shown`, `summary_msgs` are `via = auto` and outside `timeModel.ts`'s `TIME_KINDS`.
+Keys: only `go.insights` (`g y`) is a keymap command; the view's own keys are a window capture
+listener (scope `insights` in tests/e2e-shortcuts/annotations.mjs).
+
+## Reading pane (docs/reading-pane.md)
+
+The optional three-column layout and ⌘B are specified in docs/reading-pane.md (the contract):
+`openId` (thread context, owns the keyboard) vs `paneId` (what the pane shows), the follow rules
+in `src/features/thread/paneFollow.ts`, ThreadView `keyScope`, mark-as-read dwell
+(`reading.paneMarkReadAfter`), the narrow-window fallback (`paneFits`, `clampListWidth` in
+`src/features/settings/layout.ts`) and the `ui.pane_*` budgets.

@@ -185,6 +185,21 @@ export class Keymap {
   }
   private pressAt: number | null = null;
 
+  /** While a handler runs from a key: true when that key event is an auto-repeat of a held key
+   *  (the reading pane waits for a held J to stop before it switches). False outside a key. */
+  get currentRepeat(): boolean {
+    return this.dispatching !== null && this.pressRepeat;
+  }
+  private pressRepeat = false;
+
+  /** Change a command's title (one whose wording follows a setting: "Turn reading pane on/off"). */
+  retitle(id: string, title: string): void {
+    const d = this.defs.get(id);
+    if (!d || d.title === title) return;
+    this.defs.set(id, { ...d, title });
+    this.changed();
+  }
+
   /** Listen for changes to bindings, handlers or availability; returns an unsubscribe. */
   onChange(fn: () => void): () => void {
     this.changeListeners.add(fn);
@@ -332,10 +347,12 @@ export class Keymap {
   handle(e: KeyLike, now: number = Date.now()): boolean {
     const ts = e.timeStamp;
     this.pressAt = typeof ts === "number" && ts > 0 ? Math.min(ts, performance.now()) : performance.now();
+    this.pressRepeat = !!e.repeat;
     try {
       return this.handleKey(e, now);
     } finally {
       this.pressAt = null;
+      this.pressRepeat = false;
     }
   }
 
@@ -383,7 +400,9 @@ export class Keymap {
 export const M1_COMMANDS: CommandDef[] = [
   { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate", repeat: true },
   { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate", repeat: true },
-  { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
+  // O: Gmail's open key. In a conversation thread.open declines, so O falls through to
+  // thread.toggleMessage (defined later, so tried after this one: bindings keep define order).
+  { id: "thread.open", title: "Open conversation", keys: ["enter", "space", "o"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },
@@ -426,6 +445,7 @@ export const M2_COMMANDS: CommandDef[] = [
 /** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
+  { id: "ai.useRecommended", title: "Use recommended AI models", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
   { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
   { id: "ai.ask", title: "Ask your inbox…", keys: ["shift+a"], group: "AI" },
@@ -478,9 +498,12 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 
-/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */
+/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`); ⌘B first,
+ *  so tooltips, the menu title and the sheet show it (⌘\\ stays as an alias). The reading pane
+ *  (`layout.readingPane`, docs/reading-pane.md): its palette title follows the setting. */
 export const LAYOUT_COMMANDS: CommandDef[] = [
-  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
+  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+b", "mod+backslash"], group: "General" },
+  { id: "layout.toggleReadingPane", title: "Turn reading pane on", keys: ["mod+shift+backslash"], group: "General" },
 ];
 
 /** Answer chips (docs/answer-chips.md §4.1): pick a suggested reply under the summary, write
@@ -505,6 +528,17 @@ export const FOCUS_COMMANDS: CommandDef[] = [
   { id: "thinkLater.toggle", title: "Think later (in Think later: back to Inbox)", keys: ["t"], group: "Triage" },
   { id: "thinkLater.until", title: "Think later until…", keys: ["alt+t"], group: "Triage" },
   { id: "go.thinkLater", title: "Go to Think later", keys: ["g l"], group: "Go to" },
+  // docs/delight-and-focus.md §4.4: `[` and `]` are unbound in every other context (⌘[ / ⌘]
+  // are untouched); Your week has no key (the palette, the Today line, the end card).
+  { id: "focus.nextSection", title: "Focus: skip to the next section", keys: ["]"], group: "Navigate" },
+  { id: "focus.prevSection", title: "Focus: back to the previous section", keys: ["["], group: "Navigate" },
+  { id: "progress.open", title: "Show your week", group: "Navigate" },
+];
+
+/** Insights (docs/insights.md §1): the one keymap command; every other key there is the view's
+ *  own (src/features/insights/InsightsView.tsx). `g y` was free in every context. */
+export const INSIGHTS_COMMANDS: CommandDef[] = [
+  { id: "go.insights", title: "Insights", keys: ["g y"], group: "Go to" },
 ];
 
 /** The app-wide keymap instance. */
@@ -517,6 +551,7 @@ for (const c of M6_COMMANDS) keymap.define(c);
 for (const c of LAYOUT_COMMANDS) keymap.define(c);
 for (const c of CHIP_COMMANDS) keymap.define(c);
 for (const c of FOCUS_COMMANDS) keymap.define(c);
+for (const c of INSIGHTS_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {

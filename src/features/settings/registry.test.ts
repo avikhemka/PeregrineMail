@@ -42,7 +42,8 @@ describe("settings registry", () => {
     const covered = new Set(allRows().flatMap((r) => r.keys ?? []));
     // Not owner-editable from Settings: the update note's bookkeeping, and the default address
     // (set from an address's ⋯ › Make default, which writes the identity, not this key).
-    const allow = new Set<SettingKey>(["app.lastSeenVersion", "compose.defaultIdentityId"]);
+    // Insights' range is remembered from the page's own switch (Week · Month · Year · All).
+    const allow = new Set<SettingKey>(["app.lastSeenVersion", "compose.defaultIdentityId", "insights.range"]);
     const missing = (Object.keys(DEFAULTS) as SettingKey[]).filter((k) => !covered.has(k) && !allow.has(k));
     expect(missing).toEqual([]);
   });

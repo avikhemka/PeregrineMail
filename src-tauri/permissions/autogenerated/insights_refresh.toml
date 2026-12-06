@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-insights-refresh"
+description = "Enables the insights_refresh command without any pre-configured scope."
+commands.allow = ["insights_refresh"]
+
+[[permission]]
+identifier = "deny-insights-refresh"
+description = "Denies the insights_refresh command without any pre-configured scope."
+commands.deny = ["insights_refresh"]

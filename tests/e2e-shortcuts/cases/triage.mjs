@@ -20,6 +20,8 @@ const MODALS = ["palette", "sheet", "settings", "move-picker", "when-picker", "a
 // which rolls a star or archive back mid-test. Triage tests pin it to 0; failure paths are
 // tested on purpose elsewhere.
 const Q = { reject: "0" };
+// The Remind me cases that pick a row in Sent or All mail pass focusmix=0: the mock as generated
+// (Focus's mock reshapes Inbox dates, which reorders those views).
 const T = (name, opts, fn) => test(`triage: ${name}`, { ...opts, query: { ...Q, ...(opts.query ?? {}) } }, fn);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -699,7 +701,7 @@ const bellOn = (app, id) => app.eval((tid) => !!document.querySelector(`.tl [dat
 const pickerHead = (app) => app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "");
 const focusedOpt = (app) => app.eval(() => document.activeElement?.getAttribute("data-opt") ?? null);
 
-T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; H again edits it ('Change reminder', Now …); Tab / ⌘⇧H switch the mode (saved on ↵ only, Esc leaves it); ⇧Tab → Remove clears it", { covers: ["snooze.open@list", "remindPicker.options@when-picker", "remindPicker.mode@when-picker", "remindPicker.edit@when-picker"] }, async (app) => {
+T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; H again edits it ('Change reminder', Now …); Tab / ⌘⇧H switch the mode (saved on ↵ only, Esc leaves it); ⇧Tab → Remove clears it", { covers: ["snooze.open@list", "remindPicker.options@when-picker", "remindPicker.mode@when-picker", "remindPicker.edit@when-picker"], query: { focusmix: "0" } }, async (app) => {
   let s = await openSent(app);
   const a = s.cursor;
   await remindCursor(app, "tom 9am");
@@ -813,7 +815,7 @@ T("Z right after H brings the conversation back and removes the reminder; Z afte
   await app.press("escape");
 });
 
-T("Reminders (G H): one list with the bell and the mode; H changes a time; ⌫ removes one (an Inbox one comes back: 'Reminder removed · back in your Inbox')", { covers: ["go.snoozed@list", "snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
+T("Reminders (G H): one list with the bell and the mode; H changes a time; ⌫ removes one (an Inbox one comes back: 'Reminder removed · back in your Inbox')", { covers: ["go.snoozed@list", "snooze.open@snoozed", "snooze.cancel@snoozed"], query: { focusmix: "0" } }, async (app) => {
   const inboxRow = (await app.state()).rows[0];
   await remindCursor(app, "tom");
   await app.until((x) => !ids(x).includes(inboxRow.id), "left the Inbox");
@@ -869,7 +871,7 @@ T("Reminders (G H): Z puts back a reminder removed with ⌫ (an Inbox one leaves
   assert.ok(!ids(await app.state()).includes(a.id), "away again after Z");
 });
 
-T("H on mail you only received (All mail): back at its time marked 'Reminder'; on a message you sent (Sent): 'No reply · sent …'", { covers: ["snooze.open@list"] }, async (app) => {
+T("H on mail you only received (All mail): back at its time marked 'Reminder'; on a message you sent (Sent): 'No reply · sent …'", { covers: ["snooze.open@list"], query: { focusmix: "0" } }, async (app) => {
   let s = await app.state();
   await app.press("g a");
   s = await app.until((x) => x.title === "All mail" && x.rows.length > 5, "All mail");

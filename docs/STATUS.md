@@ -71,6 +71,34 @@ docs/m1-design.md "Focus mode and Think later". Not run against real accounts; t
 still counts parked unread conversations. `focus.order` is in Settings › Reading › Focus mode and
 in the focus bar.
 
+**Insights (owner request, 6 Dec 2026, branch `insights`, unreleased; spec docs/insights.md).**
+`G Y` (palette "Insights", Your week's last row, Settings › Reading › Progress and celebration)
+opens a page over the main sheet: time bought back (with a keyboard tip), your year (Handled or
+Mail map), your inbox going down, reply time before and since Peregrine and words written, done
+for you (chips, caught fixes, summaries), your mail and how you handle it (chapters every 2,500
+decisions, people lists in memory only, optional numbers-only AI write-up), and records that never
+go down. Ledger: new `auto` kinds (words, chips, fixes, summaries) that never earn time, a
+lifetime `activity_rollup`; `mail_day` read from the mail DB on its own read-only connection
+(incremental, then a sliced first read back 24 months). Nothing runs at launch or on a key path.
+Mock: `?insights=rich` (seasoned) and `?insights=empty` (day 0). Not run against real accounts.
+
+**Delight and Focus (owner request, 6 Dec 2026, branch `delight-focus`, unreleased; spec
+docs/delight-and-focus.md).** Smart in Focus is routing, not a score: sections fixed at the
+session's start (Needs you, New today, This week, then the backlog month by month; people first,
+automated mail in sender batches), a frozen capture per session so reading, replying, an AI
+summary or toggling Newest and back never reorder the walk (the §1.3 repros fail on 0.2.17 and
+pass now). The bar shows the section and what is left in it, a segmented rail, accurate chips;
+`]` / `[` move between sections; a checkpoint card after this week's sections. Delight: an
+activity ledger (counts only, app DB migration 10, 400 days), time bought back from a versioned
+Keystroke-Level model ("How we count"), the message slot, rolling digits, the end card's
+bought back / clicks / inbox line / projection, the Esc summary toast, zero states, inbox
+milestones, the sidebar Today line, the inbox "N need you" chip, Your week, Settings › Reading ›
+Progress and celebration (Full / Quiet / Off; Off records nothing). Manual check against the
+fixture (`PEREGRINE_HOME=<fixture> PEREGRINE_NO_ENGINE=1 pnpm tauri dev`, `G F` on Smart, note
+the first conversation, Newest then Smart): not run in this session (headless agent); the Rust
+repros and the e2e "Newest then Smart: the same conversation" case cover it. Not run against
+real accounts.
+
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
 with paste of rich HTML / images, Rename, Duplicate, Delete — confirmed when in use, users fall
@@ -83,6 +111,28 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 "Change signature…") picks the signature for that email only, replacing just the signature
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
+
+**Reading pane and ⌘B (owner request, 6 Dec 2026, branch `pane-view`, unreleased; spec
+docs/reading-pane.md).** An optional three-column layout (Settings › General › Reading pane,
+View › Reading Pane, ⌘⇧\, palette "Turn reading pane on/off"): the list cursor's conversation
+beside the list. `openId` keeps meaning "the conversation has the keyboard"; a new `paneId` is
+what the pane shows (`src/features/thread/paneFollow.ts`: at once on a press or click, 90 ms after
+a held J stops, once search results settle; keys that act on the pane flush a waiting switch).
+↵ / Space / O move the keyboard into the pane, Esc comes back; ThreadView `keyScope`
+("full" | "preview" | "none") leaves Space and O to the list while it only previews. A preview
+counts as read after `reading.paneMarkReadAfter` seconds on screen (default 2; paused while the
+window is hidden; U cancels). Selection card, server-only rows never downloaded on a move,
+Reminders' cursor drives the pane, Scheduled and focus mode stay full width, narrow windows (main
+area under 780 / 764 px) fall back to one column without changing the setting. Divider: drag
+(CSS variable per frame, saved once), ←/→, double-click resets. ⌘B now toggles the sidebar (⌘\
+kept; `mod+b` in WEBVIEW_CHORDS so the composer keeps bold), inert in focus mode. Bench:
+`ui.pane_*` and `ui.key_e_done_pane` (`bench/ui/run.mjs --pane-only`); e2e
+`cases/reading-pane.mjs` (contexts pane-list, pane, pane-selection, pane-narrow; `?pane=right`,
+`?panedwell=N`, `?panew=N`). Review fixes: search, Reminders and the composer footer fit the
+list column / pane width; moving into the pane by any route (click in the pane or a message
+body, ↵ in Reminders) marks read once (Shell region effect); typing a search never starts the
+dwell; double-click moves in only on a row; the preview's Reply all shows no ↵; divider Esc
+blurs and its aria values follow the width. `sidebar.mjs` runs every ⌘\ case with ⌘B too.
 
 **Attachments (owner request, 6 Dec 2026, branch `attachments`; design and status
 docs/attachments.md).** A forward shows the attachments it carries (they were sent but never

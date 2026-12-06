@@ -54,6 +54,7 @@ const ALIASES: Record<string, string> = {
   "nav.back": "close escape",
   "ai.ask": "question answer ai search",
   "composer.signature": "sign-off footer",
+  "go.insights": "stats progress time saved",
   // Remind me (docs/remind-me.md §7): the old words still find it.
   "snooze.open": "snooze later remind follow up defer",
   "snooze.cancel": "unsnooze",

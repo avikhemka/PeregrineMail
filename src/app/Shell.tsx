@@ -1,17 +1,23 @@
 import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
+import { bulkCount } from "../lib/overlay/actions";
+import { whenIdle } from "../lib/idle";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
-import { keymap } from "../lib/keys";
+import { chordFromEvent, isEditableTarget, keymap } from "../lib/keys";
 import { chordOptions, moreCmds } from "./chordHint";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
-import { ThreadList } from "../features/threads/ThreadList";
+import { ROW_H, ROW_H_PANE, ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
 import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
+import { DwellTimer, PaneFollower, followMode } from "../features/thread/paneFollow";
+import { PaneDivider, PaneEmpty, PaneSelection, PaneServerRow, syncDividerAria } from "../features/thread/PaneParts";
+import { PANE_LIST_DEFAULT, clampListWidth, paneFits } from "../features/settings/layout";
 import { installImageTrustRefresh, onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
 import { readingApi } from "../features/thread/readingApi";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
@@ -63,7 +69,7 @@ import { nextSnoozed, remindTitle } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
 import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
-import { getSetting, setSetting, useSettings } from "../features/settings/store";
+import { getSetting, readingPaneNow, toggleReadingPane, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
@@ -71,7 +77,23 @@ import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useR
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 // Focus mode and Think later (docs/focus-mode.md).
 import { focusStore, focusable, useFocus } from "../features/focus/focusStore";
-import { FocusBar, FocusEnd, FocusKeys, FocusLoading } from "../features/focus/FocusChrome";
+import { FocusBar, FocusCheckpoint, FocusEnd, FocusKeys, FocusLoading } from "../features/focus/FocusChrome";
+// Progress and celebration (docs/delight-and-focus.md).
+import { currentVia, ledger, type Kind as CreditKind } from "../features/delight/ledger";
+import { installFocusDelight, isWholeInbox, sessionRows } from "../features/delight/focusDelight";
+import { applyMotion, level as delightLevel, milestones } from "../features/delight/momentum";
+import { copy as dcopy, reward as dreward } from "../features/delight/copy";
+import { saved as dsaved } from "../features/delight/timeModel";
+import { openPopover, usePopover } from "../features/delight/popovers";
+import { WeekPopover } from "../features/delight/WeekPopover";
+import { insightsStore, useInsightsOpen } from "../features/insights/store";
+import { NEW_FROM } from "../features/splits/SplitEditor";
+import { HowWeCount } from "../features/delight/HowWeCount";
+import { InboxChip } from "../features/delight/InboxChip";
+import { ZeroState } from "../features/delight/ZeroState";
+import { refreshSummary, summaryNow } from "../features/delight/summary";
+import { localDay } from "../features/delight/api";
+import { shortDay } from "../features/delight/copy";
 import { isInboxView, isThinkLaterView, thinkLaterStore } from "../features/focus/thinkLaterStore";
 import { lastThinkLaterAt, parkThreads, undoThinkLater, unparkThreads } from "../features/focus/thinkLater";
 import type { FocusOrder } from "../features/focus/api";
@@ -81,12 +103,17 @@ const AddAccount = lazyPreload(() => import("../features/onboarding").then((m) =
 const SplitEditor = lazyPreload(() => import("../features/splits/SplitEditor").then((m) => m.SplitEditor));
 const AiAsk = lazyPreload(() => import("../features/ai/AiAsk").then((m) => m.AiAsk));
 const SettingsPanel = lazyPreload(() => import("../features/settings/SettingsPanel").then((m) => m.SettingsPanel));
+// Insights (docs/insights.md §6): its own chunk, never in the boot bundle.
+const InsightsView = lazyPreload(() => import("../features/insights/InsightsView").then((m) => m.default));
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
  *  `origin` is the view the action was taken in (default: the one on screen); `silent`: no
  *  undo toast even where the row stays listed (another toast speaks for it: Send and mark
  *  done); `focusDecision`: the focus decision it records (default "done"). */
-type ActOpts = { text?: string; quiet?: boolean; origin?: View; silent?: boolean; focusDecision?: "done" | "replied" };
+type ActOpts = { text?: string; quiet?: boolean; origin?: View; silent?: boolean; focusDecision?: "done" | "replied"; credit?: CreditKind };
+
+/** The activity kind an action counts as (null: not a decision: star, unread, labels). */
+const CREDIT: Partial<Record<Action["kind"], CreditKind>> = { archive: "done", trash: "trash", spam: "spam", move: "moved" };
 
 /** Builds an action from the rows it applies to, or (select all) a Rust-side selection. */
 type Make = (sel: readonly ThreadRow[] | BulkSelection, origin: View) => Action;
@@ -162,6 +189,10 @@ function noticeToast(n: Notice) {
   // toast: nothing was reverted and the task is still queued in the engine (Z still undoes it).
   syncStore.notice(n);
   if (n.kind === "slow") return;
+  // It was put back: the activity credit goes too, and in Focus the walk's decision (the
+  // conversation waits with the skipped ones; the walk stays where it is).
+  ledger.reverse(n.threadIds);
+  focusStore.undecide(n.threadIds, { stay: true });
   if (undoToastAction === n.action) {
     dismissToastKey("undo");
     undoToastAction = null;
@@ -176,6 +207,12 @@ function noticeToast(n: Notice) {
           : (n.error?.what || n.error?.key || "The server rejected it."),
   });
 }
+
+/** The caret is in a field of the list column (the search field): a preview there is not a read. */
+const typingInList = () => {
+  const a = document.activeElement;
+  return !!a && isEditableTarget(a) && !!a.closest(".main-listcol");
+};
 
 export function Shell() {
   const { accounts: accountList, mailboxes, mailboxesAsOf, myEmails, reloadAccounts } = useAppData();
@@ -276,6 +313,21 @@ export function Shell() {
   const focus = useFocus();
   const focusOn = !!focus;
   const vkey = viewKey(baseView);
+  // Progress and celebration (docs/delight-and-focus.md): the observers, the motion gate, and
+  // today's counts read once on idle (never on a key path).
+  useEffect(() => {
+    installFocusDelight();
+    ledger.install();
+    applyMotion();
+    return whenIdle(() => void refreshSummary(), { quietMs: 300 });
+  }, []);
+  const delightPop = usePopover();
+  /** When (and in which view) a user action last took conversations out of a view: a view
+   *  reaching zero right after it gets its zero state, and the inbox its milestones. */
+  const userRemoval = useRef({ at: 0, view: "" });
+  const noteUserRemoval = () => {
+    userRemoval.current = { at: Date.now(), view: vkey };
+  };
   const [openId, setOpenId] = useState<string | null>(null);
   // B2: warm the views Tab and g are likely to open next. Q3: a list behind a panel (or the
   // Snoozed view) refreshes when shown. An open thread does not count as hidden: the list is the
@@ -336,9 +388,33 @@ export function Shell() {
   const lastTriageAt = useRef(0);
   const now = useToday(version);
 
+  // ── Reading pane (docs/reading-pane.md) ──
+  // `openId` keeps its meaning: the conversation owns the keyboard (thread context). In the pane
+  // layout it is set only while the pane region is active; `paneId` is what the pane shows (the
+  // list cursor's conversation, followed by paneFollow.ts, or `openId`).
+  const settingsState = useSettings();
+  const paneSetting = readingPaneNow(settingsState);
+  const paneListWant = settingsState.values["layout.paneListWidth"] ?? PANE_LIST_DEFAULT;
+  const mainRef = useRef<HTMLElement>(null);
+  // Measured before the first paint (a layout effect below); false until then, so a window that is
+  // too narrow never shows the pane for a frame.
+  const [paneFit, setPaneFit] = useState(false);
+  const pane = paneSetting && paneFit && !focusOn && panel === null;
+  const [followId, setFollowId] = useState<string | null>(null);
+  const [follower] = useState(() => new PaneFollower(setFollowId, SEARCH_WARM_QUIET_MS));
+  /** The last cursor move came from a held key's auto-repeat (the pane waits for it to stop). */
+  const moveRepeat = useRef(false);
+  /** Snoozed's cursor (SnoozedView reports it): the pane follows it there. */
+  const [snzCursor, setSnzCursor] = useState<string | null>(null);
+  const paneId = pane ? (openId ?? followId) : null;
+  const paneMarkAfter = settingsState.values["reading.paneMarkReadAfter"];
+
   // Latest values for callbacks that outlive a render (send-and-mark-done).
-  const live = useRef({ rows, view, openId });
-  live.current = { rows, view, openId };
+  const live = useRef({ rows, view, openId, pane, paneId, paneMarkAfter });
+  live.current = { rows, view, openId, pane, paneId, paneMarkAfter };
+  /** Something covers the pane (a dialog, or the Insights page): its dwell never marks read
+   *  (reading pane §6). Set below, where `modal` is worked out. */
+  const paneCovered = useRef(false);
 
   // Bench hook (dev and bench builds only): check the first `n` rows of the list, loading
   // pages as needed (bench/ui/run.mjs, ui.bulk_done_*). Returns how many were checked.
@@ -377,7 +453,9 @@ export function Shell() {
   useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));
 
   const setView = useCallback((v: View) => {
-    // Another view (G I, the sidebar, the end card's Think later): the walk ends.
+    // Another view (G I, the sidebar, a split tab, a notification, the native menu): Insights
+    // leaves for it, and the walk ends.
+    insightsStore.hide();
     if (focusStore.active) focusStore.exit();
     closeSearchRef.current();
     setPanel(null);
@@ -437,9 +515,10 @@ export function Shell() {
   // undoes the E); U marks it unread again. It runs when the conversation is actually on
   // screen (ThreadView onShown), whatever opened it (Enter, J/K, after an action, Snoozed, an
   // AI answer's source, Drafts); threads skipped past with J and prefetches are never marked.
-  const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
-  const onThreadShown = (id: string) => {
-    if (!markReadOnOpen || id !== live.current.openId) return;
+  const markReadOnOpen = settingsState.values["reading.markReadOnOpen"] !== false;
+  const markReadOnOpenRef = useRef(markReadOnOpen);
+  markReadOnOpenRef.current = markReadOnOpen;
+  const markRead = (id: string) => {
     const r = live.current.rows;
     const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
     const row = at >= 0 ? r.get(at) : (focusRow(id) ?? rowFromDetail(id));
@@ -449,6 +528,36 @@ export function Shell() {
     } catch {
       /* not possible here: leave it unread */
     }
+  };
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  // Reading pane §6: a conversation previewed beside the list counts as read after it has been
+  // on screen `reading.paneMarkReadAfter` seconds (the window visible); moving on, U, a modal or
+  // a layout switch cancels it.
+  // While the caret is in the search field the top hit only previews: typing a query and
+  // pausing is not reading it. The dwell waits until the field is left (submit, J, a click).
+  const [dwell] = useState(
+    () =>
+      new DwellTimer((id) => {
+        const l = live.current;
+        if (!(l.pane && !l.openId && l.paneId === id) || paneCovered.current) return;
+        if (typingInList()) return dwell.start(id, Math.max(0.5, l.paneMarkAfter ?? 0));
+        markReadRef.current(id);
+      }),
+  );
+  /** The conversation marked read on open for the current showing (one mark per open, however
+   *  it was opened: onShown, ↵ on a conversation already beside the list, a click into the pane). */
+  const markedOpen = useRef<string | null>(null);
+  const markOpenRead = (id: string) => {
+    if (markedOpen.current === id) return;
+    markedOpen.current = id;
+    markRead(id);
+  };
+  const onThreadShown = (id: string) => {
+    if (!markReadOnOpen) return;
+    const l = live.current;
+    if (id === l.openId) return markOpenRead(id);
+    if (l.pane && !l.openId && id === l.paneId && !paneCovered.current) dwell.start(id, paneMarkAfter);
   };
 
   /** A focus queue row with every pending change on it (the list may not hold that row). */
@@ -475,11 +584,19 @@ export function Shell() {
       return true;
     }
     travel.current = delta < 0 ? -1 : 1;
+    moveRepeat.current = keymap.currentRepeat;
     setSel({ index, id: row.id });
     if (openId) setOpenId(row.id);
     return true;
   };
 
+  /** Reading pane: a click on a row shows it beside the list, now; the keyboard stays in the list. */
+  const previewAt = useCallback((index: number) => {
+    const row = live.current.rows.get(index);
+    if (!row) return;
+    moveRepeat.current = false;
+    setSel({ index, id: row.id });
+  }, []);
   const openAt = useCallback(
     (index: number) => {
       const row = live.current.rows.get(index);
@@ -498,6 +615,9 @@ export function Shell() {
       // The list (and its checkboxes) is hidden now: keys act on the open thread only.
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
+      // Reading pane: ↵ / O / Space moves into a conversation already on screen (no new onShown);
+      // the region effect below marks it read at once (P1). A server-only row downloads now.
+      if (live.current.pane) follower.set(row.id);
     },
     [], // stable (reads the latest rows), so memoised rows skip re-rendering (Q3)
   );
@@ -638,6 +758,13 @@ export function Shell() {
     }
     lastTriageAt.current = Date.now();
     pendingDiscard.current?.newer.add(action);
+    // Activity (docs/delight-and-focus.md §6): the triage commit point.
+    const credit = opts.credit ?? CREDIT[action.kind];
+    if (credit) {
+      const ids = bulk ? bulk.loaded.map((r) => r.id) : targets.map((t) => t.id);
+      ledger.record(credit, focusStore.active ? "focus" : openId ? "thread" : "list", bulk || ids.length > 1 ? "bulk" : currentVia(), ids, bulk ? bulkCount(bulk.bulk) : ids.length);
+      noteUserRemoval();
+    }
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
     // One pass over the loaded rows (a select-all target list can be the whole view).
@@ -735,7 +862,10 @@ export function Shell() {
       tl > (latestPendingUnsubscribe()?.at ?? 0)
     ) {
       const ids = undoThinkLater();
-      if (ids) focusStore.undecide(ids);
+      if (ids) {
+        ledger.reverse(ids, ["thinking"]);
+        focusStore.undecide(ids);
+      }
       return true;
     }
     // P5: a one-click unsubscribe still held for its undo window, newer than anything else Z
@@ -748,6 +878,7 @@ export function Shell() {
     // last snooze and held send goes first; otherwise Z would undo one of those older actions.
     if (muteAloneIsNewest(lastMute(), lastTriageAt.current, snoozedAt, latestHeldSend()?.at ?? 0)) {
       const n = lastMute()!.rows.length;
+      ledger.reverse(lastMute()!.rows.map((r) => r.id), ["muted"]);
       void undoLastMute().catch((e) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }));
       showToast({ key: "undo", text: n === 1 ? "Unmuted" : `Unmuted ${n}`, ttl: 2500 });
       return true;
@@ -755,6 +886,7 @@ export function Shell() {
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
       // Focus: back to the conversation given a reminder.
       const snoozedIds = snoozeStore.last?.threadIds ?? [];
+      ledger.reverse(snoozedIds, ["snoozed"]);
       focusStore.undecide(snoozedIds);
       // The rows come back at once; the requery follows (the cancel moves them back on the server).
       void undoLastRemind().then(() => {
@@ -782,6 +914,7 @@ export function Shell() {
     const mute = lastMute();
     const plan = muteUndoPlan(mute, lastTriageAt.current);
     const unmuteOnly = () => {
+      if (mute) ledger.reverse(mute.rows.map((r) => r.id), ["muted"]);
       void undoLastMute().catch(unmuteFailed);
       showToast({ key: "undo", text: mute!.rows.length === 1 ? "Unmuted" : `Unmuted ${mute!.rows.length}`, ttl: 2500 });
       return true;
@@ -799,8 +932,12 @@ export function Shell() {
     unlinkDone(r.undone);
     const unmuted = takeMuteOf(r.undone);
     if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
-    // Focus: the walk goes back to the conversation whose decision this undid.
-    focusStore.undecide(r.undone.targets.map((t) => t.threadId));
+    // Focus: the walk goes back to the conversation whose decision this undid; Z takes the
+    // activity credit back.
+    const undoneIds = r.undone.targets.map((t) => t.threadId);
+    const undoneKind = CREDIT[r.undone.kind];
+    ledger.reverse(undoneIds, unmuted ? ["muted"] : undoneKind ? [undoneKind] : []);
+    focusStore.undecide(undoneIds);
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
@@ -913,6 +1050,11 @@ export function Shell() {
       return true;
     }
     if (threadId) prefetchThread(threadId);
+    // Reading pane: replying to (or forwarding) the conversation previewed beside the list reads it.
+    if (threadId && live.current.pane && !live.current.openId && markReadOnOpen) {
+      dwell.cancel();
+      markRead(threadId);
+    }
     const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
     setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now(), ...(chip ? { chip } : {}) });
     return true;
@@ -938,7 +1080,7 @@ export function Shell() {
   const onReplyTarget = useCallback((tid: string, id: string | null) => {
     replyMsg.current = id ? { tid, id } : replyMsg.current?.tid === tid ? null : replyMsg.current;
   }, []);
-  const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
+  const replyMsgFor = (threadId: string) => (threadId === (openId ?? paneId) && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
   const reopenDraft = (d: DraftState, chip?: ChipComposeInit) =>
     setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now(), ...(chip ? { chip } : {}) });
@@ -991,6 +1133,8 @@ export function Shell() {
   const restoreDone = (done: Action, row: ThreadRow, wasOpen: boolean, reopen: boolean) => {
     // Focus: a failure (not `reopen`) takes the decision back without moving the walk.
     const focusOpts = { stay: !reopen };
+    // The conversation is back: its "done" (and a reply credited at the send) is taken back.
+    ledger.reverse([row.id], ["done", "replied"]);
     if (triage.overlay.newestAction === done) {
       const r = triage.undo();
       if (r) focusStore.undecide(r.undone.targets.map((t) => t.threadId), focusOpts);
@@ -1031,6 +1175,8 @@ export function Shell() {
   };
   const onSend = (req: SendRequest) => {
     setComposer(null);
+    const sentFrom = focusStore.active ? "focus" : "thread";
+    const sentVia = currentVia();
     const focusCurrent = !!req.threadId && focusStore.session?.currentId === req.threadId;
     // CMP-8: mark done is applied now, on the keypress, through the same path as E: the view
     // moves on (next row, next snoozed, the focus walk) or stays where the row stays listed.
@@ -1072,7 +1218,14 @@ export function Shell() {
         req.onUndone?.();
       },
       // Answer chips' "sent" learning event, once the undo window is over. Never navigates.
-      onReleased: req.onReleased,
+      // Activity: a reply counts at the actual send (one undone in the window never does).
+      onReleased: () => {
+        if (req.threadId) ledger.record("replied", sentFrom, sentVia, [req.threadId]);
+        // Insights: the words of his own part of what was sent (docs/insights.md §5.1).
+        if (req.ownWords) ledger.recordAuto("words_sent", "compose", req.ownWords);
+        if (req.ownWords && req.threadId) ledger.recordAuto("words_replied", "compose", req.ownWords);
+        req.onReleased?.();
+      },
     });
   };
   // ⌘⇧⌫ discards undoably: the draft is deleted only when DISCARD_UNDO_MS have passed (or the
@@ -1172,7 +1325,15 @@ export function Shell() {
   // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
   // reach the list behind its scrim.
   const passwordPrompt = useReauthAny()?.phase === "password";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt;
+  // A dialog over everything. Insights (docs/insights.md §1) is a view in the main sheet that
+  // owns its keys: list keys are inert under it (modal), but G keys, ? and ⌘K still work.
+  const overlay = adding || palette || !!sheet || asking || !!picker || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt || delightPop !== null;
+  const insightsOpen = useInsightsOpen();
+  // Mounted on the first open, then kept (hidden): Esc paints the view under it at once.
+  const [insightsMounted, setInsightsMounted] = useState(false);
+  if (insightsOpen && !insightsMounted) setInsightsMounted(true);
+  const modal = overlay || insightsOpen;
+  paneCovered.current = modal;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   // Search submitted (↵ left the field) but its results are not on screen yet: the list still
@@ -1207,16 +1368,20 @@ export function Shell() {
     setAdding(false);
     return true;
   }, adding);
-  const go = (role: Role) => () => setView({ kind: "role", role });
+  const go = (role: Role) => () => {
+    insightsStore.hide();
+    setView({ kind: "role", role });
+  };
   // G-sequences switch the view: never underneath a modal (Settings keeps focus on a button, so
   // the keys reach the keymap). The palette's "Go to …" runs after the palette has closed.
-  useCommand("go.inbox", go("inbox"), !modal);
-  useCommand("go.starred", go("starred"), !modal);
-  useCommand("go.sent", go("sent"), !modal);
-  useCommand("go.drafts", go("drafts"), !modal);
-  useCommand("go.all", go("all"), !modal);
-  useCommand("go.trash", go("trash"), !modal);
-  useCommand("go.spam", go("spam"), !modal);
+  // Over Insights any G key leaves it for that view.
+  useCommand("go.inbox", go("inbox"), !overlay);
+  useCommand("go.starred", go("starred"), !overlay);
+  useCommand("go.sent", go("sent"), !overlay);
+  useCommand("go.drafts", go("drafts"), !overlay);
+  useCommand("go.all", go("all"), !overlay);
+  useCommand("go.trash", go("trash"), !overlay);
+  useCommand("go.spam", go("spam"), !overlay);
   // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
   // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
   const reauthAccount = (a: AccountLive) => {
@@ -1239,7 +1404,7 @@ export function Shell() {
   useCommand("help.shortcuts", () => {
     setSheet(new Set(keymap.definitions().map((d) => d.id).filter((id) => keymap.isLive(id))));
     return true;
-  }, !modal);
+  }, !overlay);
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   /** Open Settings on a section (`null`: the last one visited this session), or on a row. */
   const openSettings = (s: SectionId | null, row?: string) => () => {
@@ -1431,15 +1596,16 @@ export function Shell() {
   // Before 0.2.18 the palette's own "Remind me…": kept as a hidden alias (user keymaps).
   useCommand("remind.open", openRemind, listKeys);
   useCommand("settings.reminders", openSettings("time", "time.remindMode"));
-  useCommand("go.snoozed", go("snoozed"), !modal);
+  useCommand("go.snoozed", go("snoozed"), !overlay);
   const goScheduled = () => {
+    insightsStore.hide();
     if (focusStore.active) focusStore.exit();
     setOpenId(null);
     setChecked(new Map());
     setPanel("scheduled");
     return true;
   };
-  useCommand("go.scheduled", goScheduled, !modal);
+  useCommand("go.scheduled", goScheduled, !overlay);
   // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
   // whatever is open (it is not a key), so it calls the handler, not the gated command.
   const outbox = useOutboxAttention(goScheduled);
@@ -1522,7 +1688,15 @@ export function Shell() {
       lastTriageAt.current = 0;
       endAll();
       allRows(all).then(
-        (rs) => void remindThreads(rs, at, p.ifNoReply, { ...opts, offPile: rs.some((r) => thinkLaterStore.has(r.id)) }),
+        (rs) => {
+          // A Remind me that takes the conversations out of the inbox is a decision (the
+          // activity ledger's `snoozed`); one that leaves them where they are is not.
+          if (leave && rs.length) {
+            ledger.record("snoozed", focusStore.active ? "focus" : "list", "bulk", rs.map((r) => r.id));
+            noteUserRemoval();
+          }
+          void remindThreads(rs, at, p.ifNoReply, { ...opts, offPile: rs.some((r) => thinkLaterStore.has(r.id)) });
+        },
         (e) => {
           snoozeStore.unhide(targets.map((t) => t.id));
           showToast({ tone: "danger", text: "Couldn’t set the reminder — put back", detail: errMsg(e) });
@@ -1536,6 +1710,8 @@ export function Shell() {
     if (!leave) {
       setAllSel(null);
       setChecked(new Map());
+      // Focus decides the conversation (it leaves the walk), so the ledger counts it too.
+      if (focusStore.active && openId && targets.some((t) => t.id === openId)) ledger.record("snoozed", "focus", targets.length > 1 ? "bulk" : currentVia(), targets.map((t) => t.id));
       void remindThreads(targets, at, p.ifNoReply, opts);
       if (openId && focusStore.active && targets.some((t) => t.id === openId)) {
         if (!focusStore.decide(openId, "snoozed")) setOpenId(focusStore.session?.currentId ?? null);
@@ -1548,6 +1724,8 @@ export function Shell() {
     const cursor = openId ?? rows.get(sel.index)?.id ?? null;
     const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
     setAllSel(null);
+    ledger.record("snoozed", focusStore.active ? "focus" : openId ? "thread" : "list", targets.length > 1 ? "bulk" : currentVia(), targets.map((t) => t.id));
+    noteUserRemoval();
     void remindThreads(targets, at, p.ifNoReply, opts);
     const after = new ProjectedRows(cache, triage.overlay, view);
     const idx = next.cursor ? after.indexOf(next.cursor) : -1;
@@ -1564,7 +1742,11 @@ export function Shell() {
   // Triage (ACT-1, ACT-3, ACT-4)
   useCommand("triage.archive", () => actOn((t, o) => a().archive(t, o)), listKeys);
   useCommand("triage.trash", () => actOn((t, o) => a().trash(t, o)), listKeys);
-  useCommand("triage.unread", () => actOn((t, o) => a().toggleUnread(t, o)), listKeys);
+  useCommand("triage.unread", () => {
+    // U on the previewed conversation: it stays unread (no mark-read when its time comes).
+    dwell.cancel();
+    return actOn((t, o) => a().toggleUnread(t, o));
+  }, listKeys);
   useCommand("triage.star", () => actOn((t, o) => a().toggleStar(t, o)), listKeys);
   useCommand("triage.spam", () => actOn((t, o) => a().spam(t, o)), listKeys);
   useCommand("triage.move", () => {
@@ -1599,7 +1781,8 @@ export function Shell() {
     // Quiet: a view or account where archive does not apply still gets the mute, on its own
     // (no "Can’t do that here"); Z then unmutes only. actRef: the latest doAct, as the
     // select-all path runs after the refs load.
-    const archive = actRef.current((x, o) => a().archive(x, o), t, { text, quiet: true });
+    const archive = actRef.current((x, o) => a().archive(x, o), t, { text, quiet: true, credit: "muted" });
+    if (!archive) ledger.record("muted", focusStore.active ? "focus" : openId ? "thread" : "list", t.length > 1 ? "bulk" : currentVia(), t.map((r) => r.id));
     const archived = archive ? lastTriageAt.current : 0;
     rememberMute(t, archived, archive);
     if (!archive) {
@@ -1663,6 +1846,8 @@ export function Shell() {
       return;
     }
     void parkThreads(t, null, undefined, () => setThinkPick(t));
+    ledger.record("thinking", focusStore.active ? "focus" : openId ? "thread" : "list", t.length > 1 ? "bulk" : currentVia(), t.map((r) => r.id));
+    noteUserRemoval();
     leaveList(t, "thinking");
   };
   useCommand("thinkLater.toggle", () => {
@@ -1682,9 +1867,11 @@ export function Shell() {
     setThinkPick(null);
     if (!t.length) return;
     void parkThreads(t, at, label);
+    ledger.record("thinking", focusStore.active ? "focus" : openId ? "thread" : "list", t.length > 1 ? "bulk" : currentVia(), t.map((r) => r.id));
+    noteUserRemoval();
     if (inboxLike) leaveList(t, "thinking");
   };
-  useCommand("go.thinkLater", go("thinklater"), !modal);
+  useCommand("go.thinkLater", go("thinklater"), !overlay);
 
   // The pile changed (a park, an un-park, Rust's answer, a conversation coming back): the inbox
   // views and the pile view requery (Rust leaves parked ones out; an undo brings one back).
@@ -1700,6 +1887,29 @@ export function Shell() {
 
   // ── Focus mode (docs/focus-mode.md §4) ──
   const settingValues = useSettings().values;
+  // Motion follows the level (and reduced motion).
+  useEffect(() => applyMotion(), [settingValues["delight.level"]]);
+  // §10: a view taken to zero by the user's own decision gets its zero state; the inbox
+  // crossing a milestone downward gets one quiet toast.
+  const [zeroFor, setZeroFor] = useState<string | null>(null);
+  const listTotal = rows.total;
+  useEffect(() => {
+    if (listTotal === null || focusOn || search.active || panel) return;
+    const recent = userRemoval.current.view === vkey && Date.now() - userRemoval.current.at < 8000;
+    if (listTotal === 0 && recent && zeroFor !== vkey) {
+      setZeroFor(vkey);
+      // "Caught up" is the inbox at zero (§6), not any small split or label emptied.
+      ledger.addDaily({ zeros: 1, caughtUp: isWholeInbox(baseView) });
+    } else if (listTotal > 0 && zeroFor === vkey) setZeroFor(null);
+    if (baseView.kind === "role" && baseView.role === "inbox" && delightLevel() === "full") {
+      const hit = milestones.observe(listTotal, { day: localDay(), now: Date.now(), userAction: recent, composing: !!composer });
+      if (hit !== null) {
+        const sm = summaryNow();
+        const low = sm?.days.filter((d) => d.day < sm.today && d.inboxLow !== null && d.inboxLow <= listTotal).pop();
+        showToast({ key: "milestone", text: dcopy.milestone(hit, low ? shortDay(low.day) : null), ttl: 2500 });
+      }
+    }
+  }, [listTotal, vkey]); // eslint-disable-line react-hooks/exhaustive-deps
   const focusOrder: FocusOrder = settingValues["focus.order"] ?? "smart";
   const startFocus = () => {
     const mbRole = baseView.kind === "mailbox" ? (mailboxes.find((m) => m.id === baseView.id)?.role ?? null) : null;
@@ -1716,6 +1926,18 @@ export function Shell() {
   const exitFocus = () => {
     const s = focusStore.session;
     const last = s?.currentId ?? openId;
+    // §9.3: leaving early after 5 or more decisions: a summary toast (the checkpoint and the end
+    // card were the summary already).
+    if (s && s.phase !== "checkpoint" && s.phase !== "ended" && s.decided.size >= 5 && delightLevel() !== "off") {
+      const sv = dsaved(sessionRows(), getSetting("delight.baseline") ?? "mouse");
+      const nextMonth = s.order === "smart" ? s.walk.sections.find((x) => x.id.startsWith("m:") && s.sectionLeft(x.id) > 0) : undefined;
+      showToast({
+        key: "focus-summary",
+        text: `Focus: ${dcopy.escToast(s.decided.size, dreward(sv), s.startTotal, s.left())}`,
+        detail: nextMonth ? dcopy.nextTime(nextMonth.label) : undefined,
+        ttl: 6000,
+      });
+    }
     focusStore.exit();
     setOpenId(null);
     // The list comes back on the conversation that was on screen, when it is listed.
@@ -1723,7 +1945,45 @@ export function Shell() {
     if (i >= 0) setSel({ index: i, id: last });
     return true;
   };
-  useCommand("focus.toggle", () => (focusStore.active ? exitFocus() : startFocus()), !modal && !composer);
+  useCommand("focus.toggle", () => {
+    insightsStore.hide();
+    return focusStore.active ? exitFocus() : startFocus();
+  }, !overlay && !composer);
+  // Insights (docs/insights.md §1): G Y opens it over the current view (list, thread, split,
+  // search, Think later, Snoozed, Scheduled, Drafts, the sidebar, Focus's end card) and leaves
+  // it again. Inert inside a Focus walk (a conversation on screen), in the composer and under
+  // every dialog. The view under it stays as it was (selection, scroll), so leaving needs no
+  // request.
+  const insightsOn = settingValues["insights.enabled"] !== false;
+  useEffect(() => keymap.setAvailability("go.insights", () => getSetting("insights.enabled") !== false), []);
+  useCommand("go.insights", () => {
+    insightsStore.toggle();
+    return true;
+  }, insightsOn && !overlay && !composer && !(focusOn && !!openId));
+  useEffect(() => {
+    if (!insightsOpen) return;
+    // Opened from the palette, Your week or Settings: those close.
+    setPalette(false);
+    setSettings(false);
+    setSheet(null);
+  }, [insightsOpen]);
+  useEffect(() => {
+    if (!insightsOn) insightsStore.hide();
+  }, [insightsOn]);
+  // Whatever opens a conversation or a panel (a notification, a menu item, a click) leaves
+  // Insights for it: one place, not per command.
+  useEffect(() => {
+    if (openId !== null || panel !== null) insightsStore.hide();
+  }, [openId, panel]);
+  // Insights' "Make a split" on a sender: Edit splits with a From rule for that address.
+  useEffect(() => {
+    const onNew = (e: Event) => {
+      const from = (e as CustomEvent<{ from?: string }>).detail?.from;
+      if (from) setSplitEditor(`${NEW_FROM}${from}`);
+    };
+    window.addEventListener("pg:new-split-from", onNew);
+    return () => window.removeEventListener("pg:new-split-from", onNew);
+  }, []);
   // Esc leaves focus (layers opened on top, the composer, a summary card, the find bar, close
   // first: their handlers are newer).
   useCommand("nav.back", exitFocus, focusOn && !modal);
@@ -1731,9 +1991,24 @@ export function Shell() {
   // list behind is hidden). In a conversation: declined (↵ is Reply all there).
   useCommand("thread.open", () => {
     if (openId) return false;
+    // The checkpoint (§9.1): the skipped ones of this week first, else on into the backlog.
+    if (focusStore.session?.phase === "checkpoint") {
+      if (!focusStore.revisitSkipped()) focusStore.continueAfterCheckpoint();
+      return true;
+    }
     focusStore.revisitSkipped();
     return true;
   }, focusOn && !modal);
+  // ] / [ (§4.4): the next / previous section of the walk (not on the end or checkpoint card).
+  const walking = focusOn && (focus?.phase === "walking" || focus?.phase === "fetching");
+  useCommand("focus.nextSection", () => focusStore.nextSection(), walking && !modal && !composer);
+  useCommand("focus.prevSection", () => focusStore.prevSection(), walking && !modal && !composer);
+  // Your week (§11.3): the palette's "Show your week", the Today line, the end card.
+  useCommand("progress.open", () => {
+    if (delightLevel() === "off") return false;
+    openPopover("week");
+    return true;
+  }, !modal || delightPop !== null);
   // The walk's conversation is the open one.
   const focusCurrent = focus?.currentId ?? null;
   useEffect(() => {
@@ -1745,14 +2020,155 @@ export function Shell() {
     if (focusOn && focusCurrent && !openId) setOpenId(focusCurrent);
   }, [focusOn, focusCurrent, openId]);
   // Warm the next conversations of the walk (J and every decision open from the cache).
-  const focusAhead = focus ? focus.ahead(3).join(",") : "";
+  // The other orders' resume points too (a click on Newest / Smart paints from the cache).
+  const focusAhead = focus ? [...focus.ahead(3), ...focus.otherHeads()].join(",") : "";
   useEffect(() => {
     if (focusCurrent) warmAround([focusCurrent, ...focusAhead.split(",").filter(Boolean)]);
   }, [focusCurrent, focusAhead]);
-  const setFocusOrder = (o: FocusOrder) => {
-    focusStore.reorder(o);
-    void setSetting("focus.order", o);
+  // The bar's order toggle is for this session only: G F always opens on the order chosen in
+  // Settings (Smart by default), so a click on Newest never decides where tomorrow starts.
+  const setFocusOrder = (o: FocusOrder) => focusStore.reorder(o);
+
+  // ── Reading pane: follow the cursor (paneFollow.ts), regions, mark-read dwell ──
+  // The cursor's conversation in the list region. Rows checked: the pane shows the selection
+  // card and keeps what it had. A server-only search row is never downloaded on a cursor move.
+  const cursorRow = rows.get(sel.index);
+  const listTarget = !pane || openId || checked.size ? undefined : snoozedView ? snzCursor : cursorRow && !cursorRow.server ? cursorRow.id : null;
+  const followSettling = search.active && !openId && sel.id === null;
+  useLayoutEffect(() => {
+    if (!pane) {
+      follower.reset();
+      setFollowId(null);
+      return;
+    }
+    if (openId) {
+      follower.set(openId);
+      return;
+    }
+    if (listTarget === undefined) return;
+    const repeat = moveRepeat.current;
+    moveRepeat.current = false;
+    follower.request(listTarget, followMode({ repeat, settling: followSettling && listTarget !== null }));
+  }, [pane, openId, listTarget, followSettling, follower]);
+  // A key that acts on the pane's conversation (reply, chips, message keys, ⇧S, ⌘F, ↵) first
+  // applies a switch still waiting (a held J just released, settling search results), so it
+  // never acts on a stale pane. Moving keys keep the wait.
+  useEffect(() => {
+    const MOVES = new Set(["nav.down", "nav.up", "select.extendDown", "select.extendUp"]);
+    const on = (e: KeyboardEvent) => {
+      if (!follower.pending || e.repeat) return;
+      const chord = chordFromEvent(e);
+      if (!chord || keymap.commandsFor(chord).some((id) => MOVES.has(id))) return;
+      flushSync(() => void follower.flush());
+    };
+    window.addEventListener("keydown", on, true);
+    return () => window.removeEventListener("keydown", on, true);
+  }, [follower]);
+  // Moving into the pane (↵ / O / Space, a click in the pane or its message, ↵ in Reminders, a
+  // notification) opens the conversation already on screen: ThreadView reports no new onShown,
+  // so it is marked read here, once. J / K inside the pane mark through onShown as in Single
+  // (rows skipped past with a held J are never marked). Leaving a conversation ends its showing.
+  const prevOpen = useRef(openId);
+  useEffect(() => {
+    const was = prevOpen.current;
+    prevOpen.current = openId;
+    if (!openId) markedOpen.current = null;
+    else if (pane && !was && markReadOnOpen) {
+      dwell.cancel();
+      markOpenRead(openId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, pane]);
+  // The dwell belongs to the conversation on screen in the list region, with nothing over it.
+  useEffect(() => {
+    if (!pane || openId || modal || !paneId || dwell.current !== paneId) dwell.cancel();
+  }, [pane, openId, modal, paneId, dwell]);
+  useEffect(() => () => dwell.cancel(), [dwell]);
+  // Bench (dev builds): the pane's switches (ui.pane_hold_j), and keydown → the region switch
+  // committed (ui.pane_focus_enter: ↵ only changes a class, the conversation is not remounted).
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __pgPaneSwitches?: () => number };
+    w.__pgPaneSwitches = () => follower.switches;
+    return () => {
+      delete w.__pgPaneSwitches;
+    };
+  }, [follower]);
+  const paneRegionKey = pane ? (openId ? "pane" : "list") : null;
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || paneRegionKey !== "pane") return;
+    const t0 = window.__pgLastKeyAt;
+    if (t0 === undefined) return;
+    const w = window as unknown as { __pgPaneFocus?: number[] };
+    const a = (w.__pgPaneFocus ??= []);
+    a.push(performance.now() - t0);
+    if (a.length > 500) a.shift();
+  }, [paneRegionKey]);
+
+  // Does the pane fit? A ResizeObserver on the main area (the sidebar is 236 or 78 px wide, so
+  // not a media query). The list column's width is written straight to a CSS variable: a window
+  // resize never re-renders the shell.
+  const paneWantRef = useRef(paneListWant);
+  paneWantRef.current = paneListWant;
+  const mainWidth = useRef(0);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const apply = () => {
+      const w = el.clientWidth;
+      mainWidth.current = w;
+      const lw = clampListWidth(paneWantRef.current, w);
+      el.style.setProperty("--pane-list-w", `${lw}px`);
+      syncDividerAria(el, lw);
+      setPaneFit((was) => paneFits(w, was));
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    mainRef.current?.style.setProperty("--pane-list-w", `${clampListWidth(paneListWant, mainWidth.current || 1e6)}px`);
+  }, [paneListWant, pane]);
+  const paneFitRef = useRef(paneFit);
+  paneFitRef.current = paneFit;
+
+  // ⌘⇧\, the palette and View › Reading Pane. The setting is the user's: a window too narrow
+  // still turns it on, and says when it shows.
+  useEffect(() => {
+    keymap.retitle("layout.toggleReadingPane", paneSetting ? "Turn reading pane off" : "Turn reading pane on");
+  }, [paneSetting]);
+  useCommand("layout.toggleReadingPane", () => {
+    const on = !readingPaneNow();
+    void toggleReadingPane().then((r) => {
+      if (!r.ok) showToast({ key: "pane", tone: "danger", text: "Couldn’t save the layout", detail: r.reason });
+    });
+    if (on && !paneFitRef.current) showToast({ key: "pane", text: "The reading pane shows when the window is wider", ttl: 3000 });
+    return true;
+  }, !modal && !focusOn);
+  /** A click in the pane makes it the keyboard's region; one in the list column, the list's. */
+  const paneRegion = (e: { target: EventTarget | null }) => {
+    if (!pane || openId || !paneId || checked.size) return;
+    const t = e.target as Element;
+    if (t.closest("a[href], input, textarea, select, [contenteditable=true], .composer")) return;
+    setOpenId(paneId);
   };
+  const listRegion = () => {
+    if (pane && openId) setOpenId(null);
+  };
+  // A click inside a message body never reaches the pane (the frame is its own document): the
+  // frame's focus hand-back (MailFrame installFrameFocus) says so with pg:frame-picked instead.
+  const paneRef = useRef<HTMLElement>(null);
+  const paneRegionRef = useRef(paneRegion);
+  paneRegionRef.current = paneRegion;
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const on = (e: Event) => paneRegionRef.current({ target: e.target });
+    el.addEventListener("pg:frame-picked", on);
+    return () => el.removeEventListener("pg:frame-picked", on);
+  }, [pane]);
 
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
@@ -1818,6 +2234,12 @@ export function Shell() {
     () => (openId ? (rows.get(sel.index)?.id === openId ? rows.get(sel.index) : rows.get(rows.indexOf(openId))) : undefined),
     [rows, openId, sel.index],
   );
+  const paneRow = useMemo(
+    () => (paneId ? (rows.get(sel.index)?.id === paneId ? rows.get(sel.index) : rows.get(rows.indexOf(paneId))) : undefined),
+    [rows, paneId, sel.index],
+  );
+  /** The list's title and counts are on screen (Single with nothing open, or the pane layout). */
+  const listShown = !openId || pane;
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -1852,29 +2274,37 @@ export function Shell() {
         mailboxes={sidebarMailboxes}
         onAddAccount={sidebarAddAccount}
         onOpenAccounts={sidebarOpenAccounts}
-        keysEnabled={!modal}
+        // ⌘B / ⌘\ do nothing in focus mode: the sidebar is hidden there.
+        keysEnabled={!modal && !focusOn}
         thinkLater={sidebarThinkLater}
       />
-      <main className="main">
+      <main
+        ref={mainRef}
+        className={`main${pane ? " main--pane" : ""}`}
+        data-pane-region={pane ? (openId ? "pane" : "list") : undefined}
+        style={pane ? { ["--row-h" as string]: `${ROW_H_PANE}px` } : undefined}
+      >
         {focus && (
           <FocusBar
             s={focus}
             title={focus.view.kind === "split" ? (splits?.find((x) => x.id === (focus.view as { id: string }).id)?.name ?? "Inbox") : viewTitle(focus.view, mailboxes)}
-            order={focusStore.order}
+            order={focus.order}
             onOrder={setFocusOrder}
           />
         )}
-        <div className="main-bar" data-tauri-drag-region hidden={focusOn}>
-          {!openId && search.active && (
+        <div className="main-listcol" onPointerDown={pane ? listRegion : undefined}>
+        <div className={`main-bar${listShown && search.active ? " main-bar--search" : ""}`} data-tauri-drag-region hidden={focusOn}>
+          {listShown && search.active && (
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
           )}
-          {!openId && search.active && checked.size > 0 && (
+          {/* Beside the reading pane the selection card says it (the bar is the search field's). */}
+          {listShown && search.active && checked.size > 0 && !pane && (
             <span className="main-sub main-selected" data-tip="Actions apply to the selection. Esc clears it.">
               {plural(selectedCount, "conversation")} selected
               <kbd>Esc</kbd>
             </span>
           )}
-          {!openId && !search.active && (
+          {listShown && !search.active && (
             <div className="main-title" data-tauri-drag-region>
               <h1 data-tauri-drag-region>{title}</h1>
               {vAccount && (
@@ -1904,6 +2334,7 @@ export function Shell() {
                       </span>
                     ))
               )}
+              {!panel && checked.size === 0 && (isInboxView(baseView) || baseView.kind === "split") && <InboxChip view={baseView} version={version} />}
             </div>
           )}
           <span className="main-bar-spacer" data-tauri-drag-region />
@@ -1923,7 +2354,7 @@ export function Shell() {
           </button>
         </div>
 
-        <div className="main-body" hidden={!!openId || focusOn}>
+        <div className="main-body" hidden={(!!openId && !pane) || focusOn}>
           {panel === "scheduled" ? (
             <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenScheduled} />
           ) : snoozedView ? (
@@ -1937,6 +2368,7 @@ export function Shell() {
               onOrder={(ids) => {
                 snoozedOrder.current = ids;
               }}
+              onCursor={setSnzCursor}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -1954,14 +2386,30 @@ export function Shell() {
               onAction={rowAction}
               version={version}
               viewKey={vkey}
-              active={!openId}
+              active={!openId || pane}
               selectedIndex={sel.index}
-              onOpen={openAt}
+              onOpen={pane ? previewAt : openAt}
+              onOpenFocus={pane ? openAt : undefined}
+              rowHeight={pane ? ROW_H_PANE : ROW_H}
               accounts={accounts}
               mine={myEmails}
               now={now}
               empty={
-                search.active ? (
+                zeroFor === vkey && !search.active ? (
+                  <ZeroState
+                    kind={isThinkLaterView(view) ? "pile" : view.kind === "split" ? "split" : view.kind === "mailbox" ? "account" : "inbox"}
+                    name={view.kind === "split" ? (splits?.find((x) => x.id === (view as { id: string }).id)?.name ?? undefined) : view.kind === "mailbox" ? title : undefined}
+                    hour={new Date().getHours()}
+                    next={
+                      view.kind === "split" && splitsEnabled(splits)
+                        ? (() => {
+                            const o = (tabSplits ?? splits)?.find((x) => x.id !== (view as { id: string }).id && x.total > 0);
+                            return o ? { name: o.name, count: o.total, onGo: () => setView({ kind: "split", id: o.id }) } : null;
+                          })()
+                        : null
+                    }
+                  />
+                ) : search.active ? (
                   <SearchEmpty session={search.session} />
                 ) : view.kind === "split" && splitsEnabled(splits) ? (
                   <SplitEmpty splits={splits} current={view.id} syncing={syncing} onGo={(id) => setView({ kind: "split", id })} />
@@ -1974,8 +2422,43 @@ export function Shell() {
           </div>
           )}
         </div>
+        </div>
 
-        {openId && (
+        {pane && (
+          <section
+            ref={paneRef}
+            className="pane"
+            aria-label="Reading pane"
+            data-pane-id={paneId ?? ""}
+            onPointerDown={paneRegion}
+          >
+            {checked.size > 0 && !openId ? (
+              <PaneSelection count={selectedCount} all={!!allSel} title={title} />
+            ) : !openId && cursorRow?.server && !snoozedView ? (
+              <PaneServerRow row={cursorRow} mine={myEmails} />
+            ) : paneId ? (
+              <ThreadView
+                threadId={paneId}
+                backLabel={search.active ? "Search" : title}
+                neighbours={neighbours}
+                accounts={accounts}
+                mine={myEmails}
+                now={now}
+                onBack={() => setOpenId(null)}
+                rowStarred={paneRow?.starred}
+                rowUnread={paneRow?.unread}
+                onShown={onThreadShown}
+                keyScope={modal ? "none" : openId ? "full" : "preview"}
+                onReplyTarget={onReplyTarget}
+              />
+            ) : (
+              <PaneEmpty loading={!snoozedView && rows.total === null} />
+            )}
+          </section>
+        )}
+        {pane && <PaneDivider mainRef={mainRef} width={paneListWant} />}
+
+        {openId && !pane && (
           <ThreadView
             threadId={openId}
             backLabel={focusOn ? "Leave focus" : search.active ? "Search" : title}
@@ -1987,13 +2470,20 @@ export function Shell() {
             rowStarred={openRow?.starred}
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
-            keysActive={!modal}
+            keyScope={modal ? "none" : "full"}
             onReplyTarget={onReplyTarget}
           />
         )}
-        {focus && !openId && (focus.phase === "ended" ? <FocusEnd s={focus} pileCount={thinkLaterStore.count()} inPile={isThinkLaterView(focus.view)} /> : <FocusLoading />)}
+        {focus && !openId && (focus.phase === "ended" ? (
+          <FocusEnd s={focus} pileCount={thinkLaterStore.count()} inPile={isThinkLaterView(focus.view)} title={focus.view.kind === "split" ? (splits?.find((x) => x.id === (focus.view as { id: string }).id)?.name ?? "Inbox") : viewTitle(focus.view, mailboxes)} />
+        ) : focus.phase === "checkpoint" ? (
+          <FocusCheckpoint s={focus} />
+        ) : (
+          <FocusLoading />
+        ))}
         {focus && openId && !composer && <FocusKeys inPile={isThinkLaterView(focus.view)} />}
 
+        {insightsMounted && <InsightsView open={insightsOpen} active={insightsOpen && !overlay} />}
         {composer && (
           <Composer
             key={composer.key}
@@ -2008,6 +2498,8 @@ export function Shell() {
       </main>
 
       <ChordHint sidebar={!focusOn} alsoShow={railMore} />
+      {delightPop === "week" && <WeekPopover />}
+      {delightPop === "how" && <HowWeCount />}
       {remindPick &&
         (() => {
           const one = remindEditing();

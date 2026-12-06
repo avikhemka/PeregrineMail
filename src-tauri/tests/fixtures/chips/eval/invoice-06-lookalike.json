@@ -52,7 +52,7 @@
     ]
   },
   "recorded": {
-    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve INV-553\", \"intent\": \"approve\", \"p\": 0.9, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve INV-553.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Ask for the PO\", \"intent\": \"ask\", \"p\": 0.1, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask for the PO.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "chips": "{\"heads\": [{\"label\": \"Approve INV-553\", \"intent\": \"approve\", \"p\": 0.9, \"mode\": \"reply\", \"needs_kind\": \"none\"}, {\"label\": \"Ask for the PO\", \"intent\": \"ask\", \"p\": 0.1, \"mode\": \"reply\", \"needs_kind\": \"none\"}], \"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"plans\": [{\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve INV-553.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask for the PO.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
     "draft": "",
     "judge": ""
   },

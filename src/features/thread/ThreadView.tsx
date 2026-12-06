@@ -83,8 +83,15 @@ interface Props {
   /** P1: `threadId` is on screen with its messages (after paint). Threads skipped past with
    *  J before they were shown never get it. */
   onShown?: (threadId: string) => void;
-  /** False while a shell modal (Settings, palette, a picker…) owns the screen: the reading keys
-   *  (⇧U, ⇧I, Space, ⇧S…) must not act on the conversation hidden under it. Default true. */
+  /** Which of the conversation's keys are live (docs/reading-pane.md §5.4):
+   *  - "full": every reading key (Single layout, or the reading pane's own region);
+   *  - "preview": the reading pane beside a list that has the keyboard: every key except Space
+   *    (page down / Quick Look) and O (expand / collapse), which belong to the list there; and
+   *    none while the pane still holds the previous conversation (a key never acts on a stale one);
+   *  - "none": a shell modal (Settings, palette, a picker…) owns the screen.
+   *  Default "full". */
+  keyScope?: "full" | "preview" | "none";
+  /** Alias kept for older callers: false = "none". */
   keysActive?: boolean;
   /** The message R / Enter / F act on when it is not the latest: the one the message keys made
    *  current (its accent bar). Null: the latest. Reported while the conversation is shown. */
@@ -121,7 +128,8 @@ interface Shown {
 }
 const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null, current: null, kbNav: false });
 
-export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keysActive = true, onReplyTarget }: Props) {
+export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keyScope, keysActive: keysProp, onReplyTarget }: Props) {
+  const scope = keyScope ?? (keysProp === false ? "none" : "full");
   const [shown, setShown] = useState<Shown>(() => shownFor(threadId, peekThread(threadId)));
   // A cached next thread replaces the old one in this very render (no effect round trip).
   let cur = shown;
@@ -133,6 +141,10 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     }
   }
   const { id: tid, detail: fetched, expanded, showAll, error, current, kbNav } = cur;
+  // Preview: inert while the previous conversation is still on screen (B6 hold).
+  const keysActive = scope === "full" || (scope === "preview" && tid === threadId);
+  /** Space and O: the list's keys while the pane only previews. */
+  const fullKeys = keysActive && scope === "full";
   // What is drawn: the fetched detail with the row's thread-level flags (only once it is the
   // thread the row belongs to; the held previous one stays as fetched).
   const detail = useMemo(
@@ -489,7 +501,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     if (act.focus) focusChip(act.fileId);
     previewFile(act.fileId);
     return true;
-  }, attOn);
+  }, attOn && fullKeys);
   useCommand("attachment.save", () => {
     const f = focusedChip();
     const list = f ? [fileById.get(f)!.file] : messageFiles();
@@ -530,13 +542,13 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     if (!el || el.scrollHeight <= el.clientHeight) return false;
     el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
     return true;
-  }, !!detail && !unsub && keysActive);
+  }, !!detail && !unsub && fullKeys);
   useCommand("thread.pageUp", () => {
     const el = scroller.current;
     if (!el || el.scrollHeight <= el.clientHeight) return false;
     el.scrollBy({ top: -Math.max(40, el.clientHeight - 40) });
     return true;
-  }, !!detail && !unsub && keysActive);
+  }, !!detail && !unsub && fullKeys);
   const keycapFile = focusedFile && fileById.has(focusedFile) ? focusedFile : target?.id ?? null;
   const attachmentHandlers = {
     target: keycapFile,
@@ -675,7 +687,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   useCommand("thread.prevMessage", () => moveMessage("prev"), navOn);
   useCommand("thread.firstMessage", () => moveMessage("first"), navOn);
   useCommand("thread.lastMessage", () => moveMessage("last"), navOn);
-  useCommand("thread.toggleMessage", toggleCurrent, navOn);
+  useCommand("thread.toggleMessage", toggleCurrent, navOn && fullKeys);
   useCommand("thread.toggleAll", () => toggleAll(), navOn);
   /** A click, or focus handed back from a click into a message's frame (MailFrame
    *  installFrameFocus: no event from inside the frame reaches us), makes that message current. */
@@ -703,6 +715,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       className="tv scroll"
       aria-label={detail?.subject ?? "Conversation"}
       data-thread-id={tid}
+      data-key-scope={scope}
       ref={scroller}
       // On click, not press: a current message can change which rows are drawn, and moving the
       // row under the pointer between press and release would lose the click.
@@ -717,10 +730,13 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           </button>
           <span className="tv-top-end">
             {detail && <ThreadActionBar starred={detail.messages.some((m) => m.starred)} />}
-            <span className="tv-nav-hint" data-tip="Next / previous conversation">
-              <kbd>J</kbd>
-              <kbd>K</kbd>
-            </span>
+            {/* Beside the list (preview) J / K move the list cursor: the list says that itself. */}
+            {scope !== "preview" && (
+              <span className="tv-nav-hint" data-tip="Next / previous conversation">
+                <kbd>J</kbd>
+                <kbd>K</kbd>
+              </span>
+            )}
           </span>
         </div>
 
@@ -809,7 +825,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                 ),
               )}
             </ol>
-            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} target={replyId === latestId} />}
+            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} target={replyId === latestId} preview={scope === "preview"} />}
             {/* B6: lay out the next conversation's open bodies hidden, so J lands at final heights. */}
             <Prerender id={neighbours[0]} after={tid} />
           </>

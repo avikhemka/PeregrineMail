@@ -50,8 +50,12 @@ interface Draft {
 
 const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
-function draftOf(s: SplitSummary | null): Draft {
-  if (!s) return { id: null, name: "", builder: { match: "all", conds: [newCond("from")] }, raw: null, text: {} };
+function draftOf(s: SplitSummary | null, from?: string): Draft {
+  if (!s) {
+    // Insights' "Make a split" on a sender: a From rule with that address already in it.
+    const c = from ? { ...newCond("from"), values: [from] } : newCond("from");
+    return { id: null, name: "", builder: { match: "all", conds: [c] }, raw: null, text: from ? { [c.key]: from } : {} };
+  }
   const b = fromRule(s.rules);
   return {
     id: s.id,
@@ -64,6 +68,9 @@ function draftOf(s: SplitSummary | null): Draft {
 
 const sameDraft = (a: Draft, b: Draft) =>
   a.name === b.name && JSON.stringify(a.builder ? toRule(a.builder) : a.raw) === JSON.stringify(b.builder ? toRule(b.builder) : b.raw);
+
+/** `initial` for a new split prefilled with a From rule: `new-from:<address>`. */
+export const NEW_FROM = "new-from:";
 
 export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }: Props) {
   const [list, setList] = useState<SplitSummary[] | null>(null);
@@ -98,6 +105,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
     void load().then((l) => {
       if (!l) return;
       if (initial === "new") return startNew();
+      if (initial?.startsWith(NEW_FROM)) return startNew(initial.slice(NEW_FROM.length));
       const s = l.find((x) => x.id === initial && x.id !== OTHER_ID) ?? l.find((x) => x.id !== OTHER_ID) ?? null;
       if (s) choose(s);
       else startNew();
@@ -112,8 +120,8 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
     setBase(d);
     setConfirmDelete(false);
   };
-  const startNew = () => {
-    const d = draftOf(null);
+  const startNew = (from?: string) => {
+    const d = draftOf(null, from);
     setSel("new");
     setDraft(d);
     setBase(d);

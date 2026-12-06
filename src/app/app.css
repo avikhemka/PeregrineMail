@@ -796,6 +796,278 @@ span.sb-attn:hover {
   display: flex;
 }
 
+/* ── Reading pane (docs/reading-pane.md §3) ──────────────────────────────
+   Single layout: the list column is not a box of its own (display: contents), so the bar, the
+   list and an open conversation stack in .main as before. Pane layout: .main is a grid of the list
+   column (--pane-list-w, written by the divider and the window's ResizeObserver, never by a React
+   render) and the pane; the divider sits over the boundary (no track of its own, so a drag never
+   reflows three tracks). The composer stays a child of .main and docks over the pane column. */
+.main-listcol {
+  display: contents;
+}
+
+.main--pane {
+  display: grid;
+  grid-template-columns: var(--pane-list-w, 380px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.main--pane > .main-listcol {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: listcol / inline-size;
+}
+
+/* Search in the list column: the field takes the room (the query must stay readable at the
+   300 px minimum). The ⌘K hint and the Esc cap step aside, the count shrinks with an ellipsis,
+   and in a narrow column "Search server" is its key alone (the tooltip names it). */
+.main--pane .main-bar--search {
+  gap: var(--s-2);
+  padding-right: var(--s-3);
+}
+.main--pane .main-bar--search .main-k,
+.main--pane .main-bar--search .main-bar-spacer,
+.main--pane .sb-esc {
+  display: none;
+}
+.main--pane .sb {
+  max-width: none;
+}
+.main--pane .sb-box {
+  min-width: 120px;
+}
+.main--pane .sb-status,
+.main--pane .sb-server {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The server note gives way before the local count does. */
+.main--pane .sb-server {
+  flex-shrink: 8;
+}
+.main--pane .sb-server--offer {
+  flex: none;
+}
+@container listcol (max-width: 460px) {
+  .sb-server-word {
+    display: none;
+  }
+}
+
+/* Reminders beside the pane: three lines like the mail rows (sender, kind and when / subject /
+   snippet), at the pane's row height. */
+.main--pane .snz-row {
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "dot from kind due"
+    ". text text text";
+  row-gap: 3px;
+  column-gap: var(--s-2);
+  height: var(--row-h);
+  align-content: center;
+}
+.main--pane .snz-dot {
+  grid-area: dot;
+}
+.main--pane .snz-from {
+  grid-area: from;
+}
+.main--pane .snz-kind {
+  grid-area: kind;
+}
+.main--pane .snz-due,
+.main--pane .snz-acts {
+  grid-area: due;
+  justify-self: end;
+}
+.main--pane .snz-text {
+  grid-area: text;
+  flex-direction: column;
+  gap: 3px;
+}
+.main--pane .snz-subject {
+  max-width: 100%;
+}
+.main--pane .snz-row.is-active::before {
+  top: 18px;
+  bottom: 18px;
+}
+
+.pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--rule);
+}
+
+/* The region with the keyboard: a 2 px accent hairline under its head (list: under the main bar;
+   pane: under its 54 px head). Calm, no rings or washes: it says whether J moves or reads. */
+.main--pane > .main-listcol::after,
+.pane::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 53px;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.main--pane[data-pane-region="list"] > .main-listcol::after,
+.main--pane[data-pane-region="pane"] > .pane::after {
+  opacity: 1;
+}
+
+/* The pane's head: ThreadView's top row at the main bar's height and baseline. Esc is the way
+   back (the list is right there), so no back button. */
+.pane .tv-col {
+  padding-top: 0;
+}
+.pane .tv-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 54px;
+  margin: 0 calc(-1 * var(--pane-x)) var(--s-3);
+  padding: 0 var(--pane-x);
+  background: var(--surface);
+}
+.pane .tv-back {
+  visibility: hidden;
+}
+.main--pane .main-col--split {
+  min-width: 0;
+}
+
+.pane-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--pane-list-w, 380px) - 4px);
+  z-index: 3;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3.5px;
+  width: 1px;
+  background: transparent;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.pane-divider:hover::after,
+.pane-divider:focus-visible::after,
+:root[data-pane-drag] .pane-divider::after {
+  background: var(--accent);
+}
+.pane-divider:focus {
+  outline: none;
+}
+:root[data-pane-drag],
+:root[data-pane-drag] * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+/* While dragging, frames must not eat the pointer. */
+:root[data-pane-drag] iframe {
+  pointer-events: none;
+}
+
+/* Every composer (reply, forward, new, a resumed draft) docks inside the pane: the list stays
+   visible and clickable. */
+.main--pane > .composer {
+  left: calc(var(--pane-list-w, 380px) + (100% - var(--pane-list-w, 380px)) / 2);
+  width: min(780px, calc(100% - var(--pane-list-w, 380px) - 2 * var(--s-4)));
+}
+
+.pane-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  opacity: 0.06;
+}
+
+.pane-card {
+  margin: 18vh auto 0;
+  max-width: 360px;
+  padding: 0 var(--s-5);
+  text-align: center;
+}
+.pane-card-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+}
+.pane-card-body {
+  margin: var(--s-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+.pane-server-from {
+  margin: 0 0 var(--s-1);
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+.pane-keys {
+  list-style: none;
+  margin: var(--s-4) 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+.pane-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+.pane-key:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* Rows beside the pane: three lines (sender and time / subject / snippet or AI line). */
+.main--pane .row-line2 {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+.main--pane .row-subject {
+  max-width: 100%;
+}
+.main--pane .row-snippet::before {
+  content: none;
+}
+.main--pane .row-ai-act {
+  display: none;
+}
+.main--pane .row--selected::before {
+  top: 18px;
+  bottom: 18px;
+}
+
 .acc-chip {
   display: inline-flex;
   align-items: center;

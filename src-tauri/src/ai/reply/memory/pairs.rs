@@ -21,6 +21,13 @@ pub fn is_forward(subject: &str, text: &str) -> bool {
     l.starts_with("fw:") || l.starts_with("fwd:") || text.to_ascii_lowercase().contains("---------- forwarded message")
 }
 
+/// The message a reply at `i` answers when nothing better is known: the newest earlier message
+/// not from the owner. Shared with Insights' reply time (docs/insights.md §3 card 4), which adds
+/// the In-Reply-To header first and its own rules on top.
+pub fn newest_inbound_before(from_owner: &[bool], i: usize) -> Option<usize> {
+    (0..i.min(from_owner.len())).rev().find(|&j| !from_owner[j])
+}
+
 /// Every reply pair in `f` (his messages that answer an earlier one from someone else) newer
 /// than `now - 24 months`.
 pub fn extract(f: &ThreadFacts, now: i64) -> Vec<ReplyPair> {
@@ -29,7 +36,8 @@ pub fn extract(f: &ThreadFacts, now: i64) -> Vec<ReplyPair> {
         if !m.from_owner || m.text.trim().is_empty() || now - m.date > MAX_AGE_SECS {
             continue;
         }
-        let Some(inc) = f.msgs[..i].iter().rev().find(|x| !x.from_owner) else { continue };
+        let owner: Vec<bool> = f.msgs.iter().map(|x| x.from_owner).collect();
+        let Some(inc) = newest_inbound_before(&owner, i).map(|j| &f.msgs[j]) else { continue };
         let Some(sender) = inc.from.as_ref() else { continue };
         let counterpart = sender.email.trim().to_ascii_lowercase();
         if counterpart.is_empty() {

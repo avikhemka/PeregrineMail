@@ -2,8 +2,8 @@
 //! SDK): `POST /v1/messages` with `stream: true`, `GET /v1/models` (paginated).
 //!
 //! Request rules for API version `2026-10-21`: no `temperature` / `top_p` / `top_k` (400), no
-//! assistant prefill, no `thinking` field (thinking is adaptive and on by default, its text
-//! omitted). Effort is a fixed per-feature `output_config.effort`. Refusals fall back
+//! assistant prefill. Thinking is adaptive and on by default (its text omitted); a job that
+//! does not need it turns it off where the model allows (`thinking_param`). Effort is a fixed per-feature `output_config.effort`. Refusals fall back
 //! server-side (`fallbacks: "default"` + beta header); a final `stop_reason: "refusal"` is
 //! shown as `refused`. The key goes only in `x-api-key`, never in a body, URL or log.
 
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::client::{net_error, ApiKey, ChatRequest, StreamError, MODELS_TIMEOUT};
-use super::provider::{Effort, Provider};
+use super::provider::{Effort, Provider, THINKING_ROOM, Thinking};
 use super::sse::ChunkInfo;
 use crate::types::{AiMessage, AiModel, AiPricing, AiUsage};
 
@@ -169,6 +169,30 @@ pub fn max_tokens_for(model_max: Option<u64>) -> u32 {
     }
 }
 
+/// The `thinking` field for `thinking` on `model` (docs/ai-speed-and-cost.md §3.2), None = leave
+/// it out (adaptive, the default). `Off` is said differently per model: Claude Haiku 5.5 takes
+/// `disabled`, Claude Sonnet 5.5 `between_tools` (no other field beside it); Opus 5.5, Fable and
+/// any model not known here cannot turn thinking off, so the field is left out and low effort
+/// does the work.
+pub fn thinking_param(model: &str, thinking: Thinking) -> Option<Value> {
+    if thinking == Thinking::Adaptive {
+        return None;
+    }
+    match price_id(model) {
+        "claude-haiku-5-5" => Some(json!({ "type": "disabled" })),
+        "claude-sonnet-5-5" => Some(json!({ "type": "between_tools" })),
+        _ => None,
+    }
+}
+
+/// `max_tokens` for a job whose reply needs `budget` tokens: exactly that when thinking is
+/// really off on `model`, else the budget plus [`THINKING_ROOM`] (thinking shares it); never
+/// above the model's own output cap.
+pub fn job_max_tokens(model: &str, model_max: Option<u64>, budget: u32, thinking: Thinking) -> u32 {
+    let want = if thinking_param(model, thinking).is_some() { budget } else { budget.saturating_add(THINKING_ROOM) };
+    want.min(max_tokens_for(model_max)).max(1)
+}
+
 #[derive(Deserialize)]
 struct Page {
     data: Vec<RawModel>,
@@ -265,6 +289,7 @@ pub fn build_request(
     max_tokens: u32,
     effort: Option<Effort>,
     cache_system: bool,
+    thinking: Thinking,
 ) -> ChatRequest {
     let system: Vec<&str> = messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect();
     let turns: Vec<Value> = messages
@@ -283,12 +308,30 @@ pub fn build_request(
     if let Some(e) = effort {
         body["output_config"] = json!({ "effort": e.as_str() });
     }
+    if let Some(t) = thinking_param(model, thinking) {
+        body["thinking"] = t;
+    }
     if !system.is_empty() {
-        let text = system.join("\n\n");
         body["system"] = if cache_system {
-            json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }])
+            // One block per system message, the breakpoint on the last (it caches all of them):
+            // answer chips keep `MAIL_CORE` byte-identical to every other stage and put their
+            // fixed rules in a second block (docs/ai-speed-and-cost.md §3.3).
+            let n = system.len();
+            Value::Array(
+                system
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        if i + 1 == n {
+                            json!({ "type": "text", "text": t, "cache_control": { "type": "ephemeral" } })
+                        } else {
+                            json!({ "type": "text", "text": t })
+                        }
+                    })
+                    .collect(),
+            )
         } else {
-            json!(text)
+            json!(system.join("\n\n"))
         };
     }
     ChatRequest {
@@ -525,7 +568,7 @@ mod tests {
     fn request_body_and_headers() {
         let key = ApiKey::new(KEY).unwrap();
         let msgs = vec![AiMessage::system("Be brief."), AiMessage::user("Hello")];
-        let r = build_request("https://api.anthropic.com/", &key, "claude-opus-5-5", &msgs, 64_000, Some(Effort::Low), false);
+        let r = build_request("https://api.anthropic.com/", &key, "claude-opus-5-5", &msgs, 64_000, Some(Effort::Low), false, Thinking::Adaptive);
         assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
         let b = &r.body;
         assert_eq!(b["model"], "claude-opus-5-5");
@@ -535,7 +578,7 @@ mod tests {
         assert_eq!(b["messages"], json!([{ "role": "user", "content": "Hello" }]));
         assert_eq!(b["output_config"], json!({ "effort": "low" }));
         assert_eq!(b["fallbacks"], "default");
-        for banned in ["temperature", "top_p", "top_k", "thinking"] {
+        for banned in ["temperature", "top_p", "top_k", "thinking"] { // thinking: adaptive = no field
             assert!(b.get(banned).is_none(), "{banned} must never be sent");
         }
         assert_eq!(b["messages"].as_array().unwrap().last().unwrap()["role"], "user", "no assistant prefill");
@@ -549,11 +592,11 @@ mod tests {
         assert!(!b.to_string().contains("SECRET") && !format!("{r:?}").contains("SECRET"));
 
         // Cached system prefix: an array with one ephemeral text block.
-        let r = build_request("https://x", &key, "m", &msgs, 100, Some(Effort::Medium), true);
+        let r = build_request("https://x", &key, "m", &msgs, 100, Some(Effort::Medium), true, Thinking::Adaptive);
         assert_eq!(r.body["system"], json!([{ "type": "text", "text": "Be brief.", "cache_control": { "type": "ephemeral" } }]));
         assert_eq!(r.body["output_config"]["effort"], "medium");
         // A model without effort control: the field is left out entirely.
-        let r = build_request("https://x", &key, "m", &msgs, 100, None, false);
+        let r = build_request("https://x", &key, "m", &msgs, 100, None, false, Thinking::Adaptive);
         assert!(r.body.get("output_config").is_none());
     }
 
@@ -685,5 +728,33 @@ mod tests {
         assert_eq!(max_tokens_for(Some(8192)), 8192);
         assert_eq!(max_tokens_for(Some(128_000)), 64_000);
         assert_eq!(max_tokens_for(None), 64_000);
+    }
+
+    #[test]
+    fn thinking_off_per_model_and_max_tokens_per_job() {
+        let key = ApiKey::new(KEY).unwrap();
+        let msgs = vec![AiMessage::system("S"), AiMessage::user("U")];
+        let body = |m: &str, t| build_request("https://x", &key, m, &msgs, 360, Some(Effort::Low), false, t).body;
+        assert_eq!(body("claude-haiku-5-5", Thinking::Off)["thinking"], json!({ "type": "disabled" }));
+        assert_eq!(body("claude-haiku-5-5-20261001", Thinking::Off)["thinking"], json!({ "type": "disabled" }), "snapshot ids too");
+        assert_eq!(body("claude-sonnet-5-5", Thinking::Off)["thinking"], json!({ "type": "between_tools" }));
+        for m in ["claude-opus-5-5", "claude-fable-5-2", "claude-new-9"] {
+            assert!(body(m, Thinking::Off).get("thinking").is_none(), "{m} cannot turn thinking off");
+        }
+        assert!(body("claude-haiku-5-5", Thinking::Adaptive).get("thinking").is_none());
+        // Thinking really off: the job's own budget. Otherwise the budget plus room, capped.
+        assert_eq!(job_max_tokens("claude-haiku-5-5", Some(128_000), 360, Thinking::Off), 360);
+        assert_eq!(job_max_tokens("claude-opus-5-5", Some(128_000), 360, Thinking::Off), 16_360);
+        assert_eq!(job_max_tokens("claude-sonnet-5-5", None, 900, Thinking::Adaptive), 16_900);
+        assert_eq!(job_max_tokens("claude-sonnet-5-5", Some(2_000), 900, Thinking::Adaptive), 2_000);
+        // A cached system made of two messages: two blocks, one breakpoint, on the second.
+        let two = vec![AiMessage::system("CORE"), AiMessage::system("RULES"), AiMessage::user("U")];
+        let r = build_request("https://x", &key, "m", &two, 100, None, true, Thinking::Adaptive);
+        assert_eq!(
+            r.body["system"],
+            json!([{ "type": "text", "text": "CORE" }, { "type": "text", "text": "RULES", "cache_control": { "type": "ephemeral" } }])
+        );
+        let r = build_request("https://x", &key, "m", &two, 100, None, false, Thinking::Adaptive);
+        assert_eq!(r.body["system"], "CORE\n\nRULES");
     }
 }

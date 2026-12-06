@@ -274,6 +274,12 @@ export function LatePrompt({ onEdit, composerOpen = false }: { onEdit: (d: Draft
     const mod = e.metaKey || e.ctrlKey;
     const isE = (e.key === "e" || e.key === "E") && !mod && !e.altKey;
     const isSend = e.key === "Enter" && mod && !e.altKey && !e.shiftKey;
+    // A bare Enter never sends, and must not reach the list behind the prompt either.
+    if (e.key === "Enter" && !mod) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (!isE && !isSend) return;
     e.preventDefault();
     e.stopImmediatePropagation();

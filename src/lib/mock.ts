@@ -72,7 +72,9 @@ import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
-import { installFocusMock } from "../features/focus/mockFocus";
+import { installFocusMock, shapeForFocus } from "../features/focus/mockFocus";
+import { installDelightMock } from "../features/delight/mockDelight";
+import { installInsightsMock } from "../features/insights/mockInsights";
 import type { ThinkLaterEntry } from "../features/focus/api";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
@@ -468,6 +470,11 @@ function generate() {
     byId.set(t.row.id, t);
     const meanGap = (span / Math.max(1, THREAD_COUNT)) * (0.3 + 1.4 * age);
     ts -= Math.max(20, Math.floor(meanGap * (0.2 + r() * 1.6)));
+  }
+  // Focus's routing has every section to show (?focusmix=0: the inbox as generated).
+  if (params.get("focusmix") !== "0") {
+    shapeForFocus(threads, new Set(accounts.map((x) => x.email.toLowerCase())), now);
+    threads.sort((x, y) => y.row.lastMessageAt - x.row.lastMessageAt);
   }
   if (LANG_FIXTURE_THREADS) {
     // Newest in the first account's Inbox, Nepali on top.
@@ -1161,7 +1168,7 @@ if (typeof window !== "undefined") {
       const a = accounts.find((x) => x.id === t.row.accountId);
       // fromMe: the user wrote in it (a reminder there is "No reply · sent …", otherwise "Reminder").
       const me = new Set(accounts.map((x) => x.email.toLowerCase()));
-      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())) };
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())), unread: rowOf(t).unread };
     },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
@@ -2200,6 +2207,25 @@ registerMockCommand("app_quit", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email), draftFile: (d, a) => draftFileLookup?.(d, a) });
+
+// ── Activity counts (src/features/delight/mockDelight.ts; ?activity=week seeds a week) ──
+const delightMock = installDelightMock({
+  register: registerMockCommand,
+  inbox: () => {
+    const inbox = threadsFor({ kind: "role", role: "inbox" });
+    const cut = nowSec() - 7 * 86400;
+    return { inbox: inbox.length, backlog: inbox.filter((t) => t.row.lastMessageAt < cut).length };
+  },
+  params,
+});
+
+// ── Insights (src/features/insights/mockInsights.ts; ?insights=rich | empty) ──
+installInsightsMock({
+  register: registerMockCommand,
+  ledger: delightMock,
+  params,
+  inbox: () => ({ inbox: threadsFor({ kind: "role", role: "inbox" }).length, backlog: 0 }),
+});
 
 // ── Focus mode and Think later (src/features/focus/mockFocus.ts; ?pile=N parks N at start) ──
 const focusMock = installFocusMock({

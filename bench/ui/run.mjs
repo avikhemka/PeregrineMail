@@ -156,6 +156,104 @@ async function sidebarBench() {
   }
   record("ui.sidebar_load", load, 8);
 }
+// Focus and the delight layer only (their own pages on a 3k mock; Your week on the main page).
+if (flag("--delight-only")) {
+  await page.goto(`${base}/?threads=3000&newmail=0&splits=0`);
+  await page.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await delightBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+// Reading pane (docs/reading-pane.md §10): the pane on (?pane=right), a 2,000-thread inbox.
+// ui.pane_follow_j: J in the list, next row warm -> cursor moved and the pane painted with it
+// (__pgKeyTimings; the switch is in the keypress commit, checked by data-pane-id);
+// ui.pane_follow_to_stable: the same to every open body at its final height (__pgThreadStable);
+// ui.pane_hold_j: pane switches during 20 auto-repeat J at 33 ms (value);
+// ui.key_e_done_pane: E in the list -> row gone, cursor on the next, the pane painted with it;
+// ui.pane_focus_enter: Enter -> the region switch committed (__pgPaneFocus; no remount);
+// ui.pane_divider_frame: the work per divider pointermove (__pgPaneDivider: a CSS variable write).
+async function paneBench() {
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=2000&newmail=0&pane=right&reject=0`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5 && document.querySelector("section.pane article.tv"), null, { timeout: 60_000 });
+  await sleep(600);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const hook6 = async (name, act, settle = 150) => {
+    await p6.evaluate((n) => (window[n] = []), name);
+    await act();
+    await sleep(settle);
+    return p6.evaluate((n) => window[n] ?? [], name);
+  };
+  const synced = () => p6.evaluate(() => document.querySelector("section.pane")?.dataset.paneId === document.querySelector(".tl [aria-selected=true]")?.getAttribute("data-thread-id"));
+  for (let i = 0; i < 5; i++) await p6.keyboard.press("j");
+  await sleep(300);
+  const follow = [];
+  let lagged = 0;
+  for (let i = 0; i < 40; i++) {
+    follow.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("j"), 150)));
+    if (!(await synced())) lagged++;
+  }
+  record("ui.pane_follow_j", follow, 50);
+  if (lagged) results.notes.push(`ui.pane_follow_j: the pane was behind the cursor after ${lagged} of 40 presses`);
+  const stable = [];
+  for (let i = 0; i < 30; i++) stable.push(...(await hook6("__pgThreadStable", () => p6.keyboard.press("j"), 300)));
+  record("ui.pane_follow_to_stable", stable, 100);
+  // Held J: 20 auto-repeats 33 ms apart, then let go.
+  const sw0 = await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0);
+  await p6.keyboard.down("j");
+  for (let i = 0; i < 20; i++) {
+    await sleep(33);
+    await p6.keyboard.down("j");
+  }
+  await p6.keyboard.up("j");
+  await sleep(300);
+  const holdSwitches = (await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0)) - sw0;
+  results.metrics["ui.pane_hold_j"] = { value: holdSwitches, budget: 2, note: "pane switches during 20 held-J repeats (trailing 90 ms rule)" };
+  console.error(`${"ui.pane_hold_j".padEnd(30)} value ${holdSwitches} switches`);
+  record("ui.key_e_done_pane", await (async () => {
+    const out = [];
+    for (let i = 0; i < 30; i++) out.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("e"), 150)));
+    return out;
+  })(), 50);
+  const focus = [];
+  for (let i = 0; i < 30; i++) {
+    focus.push(...(await hook6("__pgPaneFocus", () => p6.keyboard.press("Enter"), 80)));
+    await p6.keyboard.press("Escape");
+    await sleep(80);
+  }
+  record("ui.pane_focus_enter", focus, 16);
+  const box = await p6.locator(".pane-divider").boundingBox();
+  const y = box.y + box.height / 2;
+  const frames = await hook6("__pgPaneDivider", async () => {
+    for (let r = 0; r < 3; r++) {
+      await p6.mouse.move(box.x + 4, y);
+      await p6.mouse.down();
+      for (let i = 1; i <= 30; i++) {
+        await p6.mouse.move(box.x + 4 + (i % 15) * 12, y);
+        await sleep(16);
+      }
+      await p6.mouse.up();
+    }
+  }, 200);
+  record("ui.pane_divider_frame", frames, 4);
+  await p6.close();
+}
+if (flag("--pane-only")) {
+  await paneBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+if (flag("--insights-only")) {
+  await insightsBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 if (flag("--remind-only")) {
   await remindBench();
   await browser.close();
@@ -164,7 +262,14 @@ if (flag("--remind-only")) {
   process.exit(0);
 }
 if (flag("--sidebar-only")) {
-  // Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
+  await sidebarBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+
+// Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
 // (?attach=multi, t5-acc1: 7 messages, the first folded) -> the focused chip painted (focus ring,
 // Space keycap, a folded message expanded on the way). keydown -> post-paint (__pgKeyTimings).
 {
@@ -190,12 +295,6 @@ if (flag("--sidebar-only")) {
   await p6.close();
 }
 
-await sidebarBench();
-  await browser.close();
-  server.close();
-  console.log(JSON.stringify(results.metrics, null, 2));
-  process.exit(0);
-}
 
 await focusList();
 
@@ -248,12 +347,316 @@ await sleep(300);
   await page.keyboard.press("f");
   await sleep(1200);
   await keys("j", 3, { settle: 250 });
-  record("ui.focus_decide", await keys("e", 20, { settle: 250 }), 50);
-  record("ui.focus_skip", await keys("j", 20, { settle: 250 }), 50);
+  // Smart's checkpoint after this week's sections takes no decision keys: ↵ carries on.
+  const pastCheckpoint = async () => {
+    if (await page.$(".fx-card--checkpoint")) {
+      await page.keyboard.press("Enter");
+      await sleep(300);
+    }
+  };
+  record("ui.focus_decide", await keys("e", 20, { settle: 250, between: pastCheckpoint }), 50);
+  record("ui.focus_skip", await keys("j", 20, { settle: 250, between: pastCheckpoint }), 50);
   await page.keyboard.press("Escape");
   await sleep(300);
   await focusList();
 }
+
+// Smart routing and delight (docs/delight-and-focus.md §14), on a fresh page each so every
+// session starts the same. paintAfter: keydown (or click) -> `cond` true -> the next paint.
+async function paintAfter(p, act, cond, timeout = 3000) {
+  const armed = p.evaluate(
+    ([c, ms]) =>
+      new Promise((res) => {
+        const f = new Function(`return (${c})`);
+        const t0 = performance.now();
+        const start = () => window.__pgBenchT0 ?? t0;
+        const tick = () => {
+          if (performance.now() - t0 > ms) return res(null);
+          if (window.__pgBenchT0 !== undefined && f()) {
+            requestAnimationFrame(() => {
+              const ch = new MessageChannel();
+              ch.port1.onmessage = () => res(performance.now() - start());
+              ch.port2.postMessage(0);
+            });
+          } else requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+    [cond, timeout],
+  );
+  await p.evaluate(() => {
+    delete window.__pgBenchT0;
+    const mark = () => (window.__pgBenchT0 = performance.now());
+    window.addEventListener("keydown", mark, { capture: true, once: true });
+    window.addEventListener("pointerdown", mark, { capture: true, once: true });
+  });
+  await act();
+  return armed;
+}
+// Insights (docs/insights.md §6): G Y -> every card painted from the snapshot; ] -> numbers
+// swapped (pure TypeScript); a map hover's read-out; Esc -> the previous view painted. Rich mock.
+async function insightsBench() {
+  const allCards = 'document.querySelector(".ins-page:not([hidden]) .ins-grid [data-insights-card=records]") && document.querySelector(".ins-page:not([hidden]) [data-insights-card=year] .ins-map")';
+  const freshPage = async () => {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p.goto(`${base}/?threads=3000&newmail=0&splits=0&insights=rich`);
+    await p.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+    await sleep(500);
+    await p.evaluate(() => document.activeElement?.blur?.());
+    return p;
+  };
+  // The first open of a session: the lazy chunk, the mount, the snapshot parse and every card's
+  // figures (the opens after it are a visibility flip). A fresh window each.
+  const first = [];
+  for (let i = 0; i < 5; i++) {
+    const p = await freshPage();
+    await p.keyboard.press("g");
+    const t = await paintAfter(p, () => p.keyboard.press("y"), allCards, 8000);
+    if (t !== null) first.push(t);
+    await p.close();
+  }
+  record("ui.insights_first_open", first, 250);
+  const p2 = await freshPage();
+  const gy = async () => {
+    await p2.keyboard.press("g");
+    await p2.keyboard.press("y");
+  };
+  // J in the list before Insights was ever opened, and again after it has been opened and
+  // closed (it stays mounted, hidden): §6, nothing added to a key handler outside its view.
+  const keysOn = async (key, n) => {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      await p2.evaluate(() => (window.__pgKeyTimings = []));
+      await p2.keyboard.press(key);
+      await sleep(120);
+      out.push(...(await p2.evaluate(() => window.__pgKeyTimings ?? [])));
+    }
+    return out;
+  };
+  await keysOn("j", 5);
+  const jBefore = await keysOn("j", 40);
+  await keysOn("k", 40);
+  // First open: the chunk and the first snapshot (measured above on fresh windows).
+  await gy();
+  await p2.waitForSelector("[data-insights-ready]", { timeout: 10_000 });
+  await p2.keyboard.press("Escape");
+  await sleep(300);
+  const open = [];
+  const range = [];
+  const back = [];
+  const hover = [];
+  // keydown -> the condition holds in a DOM mutation callback: to the commit (the paint then
+  // waits for the next vsync, up to 16.7 ms whatever the work), as ui.when_keystroke_preview.
+  const commitAfter = async (act, cond) => {
+    await p2.evaluate((c) => {
+      const f = new Function(`return (${c})`);
+      window.__pgCommit = { t0: null, t1: null };
+      const st = window.__pgCommit;
+      // React commits a key's update in a microtask at the end of the event; a task queued from
+      // the keydown runs after it, so the first check that sees the condition is the commit.
+      const check = (n) => {
+        if (f()) st.t1 = performance.now();
+        else if (n < 500) setTimeout(() => check(n + 1), 0);
+      };
+      window.addEventListener(
+        "keydown",
+        () => {
+          st.t0 ??= performance.now();
+          setTimeout(() => check(0), 0);
+        },
+        { capture: true, once: true },
+      );
+    }, cond);
+    await act();
+    for (let k = 0; k < 100; k++) {
+      const v = await p2.evaluate(() => (window.__pgCommit.t1 !== null ? window.__pgCommit.t1 - window.__pgCommit.t0 : null));
+      if (v !== null) return v;
+      await sleep(20);
+    }
+    return null;
+  };
+  for (let i = 0; i < 10; i++) {
+    // G first, then the measured Y (the command runs on Y).
+    await p2.keyboard.press("g");
+    const t = await paintAfter(p2, () => p2.keyboard.press("y"), allCards);
+    if (t !== null) open.push(t);
+    await p2.waitForSelector("[data-insights-ready]", { timeout: 10_000 });
+    await sleep(150);
+    for (const [k, want] of [["]", "year"], ["[", "month"]]) {
+      const r = await commitAfter(() => p2.keyboard.press(k), `document.querySelector(".ins-page:not([hidden])")?.getAttribute("data-insights-range") === "${want}"`);
+      if (r !== null) range.push(r);
+      await sleep(80);
+    }
+    hover.push(
+      ...(await p2.evaluate(() => {
+        const out = document.querySelector("[data-insights-readout]");
+        const rects = [...document.querySelectorAll(".ins-map rect[data-i]")].slice(200, 230);
+        return rects.map((r) => {
+          const t0 = performance.now();
+          r.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+          void out?.textContent;
+          return performance.now() - t0;
+        });
+      })),
+    );
+    const b = await commitAfter(() => p2.keyboard.press("Escape"), '!document.querySelector(".ins-page:not([hidden])") && !!document.querySelector(".tl .row-main")');
+    if (b !== null) back.push(b);
+    await sleep(200);
+  }
+  record("ui.insights_open", open, 50);
+  record("ui.insights_range", range, 16);
+  record("ui.insights_map_hover", hover, 4);
+  record("ui.insights_back", back, 16);
+  // The spec's numbers hold at the median (budgets.json, stat p50); these keep the tail in check.
+  for (const k of ["ui.insights_open", "ui.insights_range", "ui.insights_back"]) results.metrics[`${k}_p95`] = results.metrics[k];
+  await p2.evaluate(() => document.activeElement?.blur?.());
+  await keysOn("j", 5);
+  const jAfter = await keysOn("j", 40);
+  record("ui.key_j_after_insights", jAfter, 50);
+  const before = stats(jBefore);
+  const after = stats(jAfter);
+  results.metrics["ui.insights_hidden_overhead"] = { value: +(after.p50 - before.p50).toFixed(2), note: `J p50 after an Insights open and close minus before (${after.p50} - ${before.p50} ms)` };
+  console.error(`ui.insights_hidden_overhead      ${results.metrics["ui.insights_hidden_overhead"].value} ms (J p50 ${before.p50} -> ${after.p50})`);
+  await p2.close();
+}
+
+async function delightBench() {
+  const fresh = async (q = "", init) => {
+    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    if (init) await p2.addInitScript(init);
+    await p2.goto(`${base}/?threads=3000&newmail=0&splits=0${q}`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+    await sleep(500);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    return p2;
+  };
+  const startF = async (p2) => {
+    await p2.keyboard.press("g");
+    await p2.keyboard.press("f");
+    await p2.waitForSelector("[data-focus-section] ~ .fx-left, .fx-left[data-focus-left]", { timeout: 5000 });
+    await p2.waitForSelector("article.tv[data-thread-id]", { timeout: 5000 });
+    await sleep(300);
+  };
+  const cur = 'document.querySelector("article.tv[data-thread-id]")?.getAttribute("data-thread-id")';
+  const reorder = [];
+  const back = [];
+  const jump = [];
+  const endCard = [];
+  const full = [];
+  const off = [];
+  for (let i = 0; i < 6; i++) {
+    const p2 = await fresh();
+    await startF(p2);
+    // E at level full (the default): key -> next conversation painted.
+    for (let k = 0; k < 4; k++) {
+      const was = await p2.evaluate(new Function(`return ${cur}`));
+      const t = await paintAfter(p2, () => p2.keyboard.press("e"), `${cur} && ${cur} !== ${JSON.stringify(was)}`);
+      if (t !== null) full.push(t);
+    }
+    // Newest (first load), then Smart again (loaded: no request).
+    let t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(2)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Newest" && !document.querySelector(".fx-card--loading") && ${cur}`);
+    if (t !== null) reorder.push(t);
+    await sleep(150);
+    t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(1)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Smart" && ${cur}`);
+    if (t !== null) back.push(t);
+    await sleep(150);
+    // ] -> the next section's first conversation painted.
+    for (let k = 0; k < 2; k++) {
+      const sec = await p2.evaluate(() => document.querySelector("[data-focus-section]")?.getAttribute("data-focus-section"));
+      t = await paintAfter(p2, () => p2.keyboard.press("]"), `document.querySelector("[data-focus-section]")?.getAttribute("data-focus-section") !== ${JSON.stringify(sec)} && ${cur}`);
+      if (t !== null) jump.push(t);
+      await sleep(200);
+    }
+    await p2.close();
+  }
+  // Level off: the same E, for the delight layer's overhead.
+  for (let i = 0; i < 3; i++) {
+    const p2 = await fresh("", () => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: { "delight.level": "off" } })));
+    await startF(p2);
+    for (let k = 0; k < 4; k++) {
+      const was = await p2.evaluate(new Function(`return ${cur}`));
+      const t = await paintAfter(p2, () => p2.keyboard.press("e"), `${cur} && ${cur} !== ${JSON.stringify(was)}`);
+      if (t !== null) off.push(t);
+    }
+    await p2.close();
+  }
+  // The last decision -> the end card (or checkpoint) painted, on a small inbox.
+  for (let i = 0; i < 5; i++) {
+    const p2 = await fresh().catch(() => null);
+    if (!p2) continue;
+    await p2.goto(`${base}/?threads=40&newmail=0&splits=0`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 0, null, { timeout: 30_000 });
+    await sleep(300);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    await startF(p2).catch(() => undefined);
+    for (let k = 0; k < 12; k++) {
+      const done = await p2.evaluate(() => !!document.querySelector(".fx-card--end, .fx-card--checkpoint"));
+      if (done) break;
+      const left = await p2.evaluate(() => Number(document.querySelector("[data-focus-left]")?.getAttribute("data-focus-left") ?? 0));
+      if (left <= 1) {
+        const t = await paintAfter(p2, () => p2.keyboard.press("e"), `!!document.querySelector(".fx-card--end, .fx-card--checkpoint")`);
+        if (t !== null) endCard.push(t);
+        break;
+      }
+      await p2.keyboard.press("e");
+      await sleep(120);
+      if (await p2.evaluate(() => !!document.querySelector(".fx-card--checkpoint"))) {
+        await p2.keyboard.press("Enter");
+        await sleep(150);
+      }
+    }
+    await p2.close();
+  }
+  // Zero state: the last E in a small inbox list -> the zero state painted.
+  const zero = [];
+  for (let i = 0; i < 5; i++) {
+    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p2.goto(`${base}/?threads=40&newmail=0&splits=0`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 0, null, { timeout: 30_000 });
+    await sleep(300);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    for (let k = 0; k < 10; k++) {
+      const n = await p2.evaluate(() => document.querySelectorAll(".tl .row-main").length);
+      if (n === 1) {
+        const t = await paintAfter(p2, () => p2.keyboard.press("e"), `!!document.querySelector(".dl-zero")`);
+        if (t !== null) zero.push(t);
+        break;
+      }
+      await p2.keyboard.press("e");
+      await sleep(150);
+    }
+    await p2.close();
+  }
+  // Your week from the palette: Enter on "Show your week" -> the dialog painted.
+  const week = [];
+  for (let i = 0; i < 8; i++) {
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Meta+k");
+    await page.waitForSelector('[role=dialog][aria-label="Command palette"]', { timeout: 3000 });
+    await page.keyboard.type("Show your week");
+    await sleep(150);
+    const t = await paintAfter(page, () => page.keyboard.press("Enter"), `!!document.querySelector('[role=dialog][aria-label="Your week"]')`);
+    if (t !== null) week.push(t);
+    await page.keyboard.press("Escape");
+    await sleep(150);
+  }
+  record("ui.focus_reorder", reorder, 50);
+  record("ui.focus_reorder_back", back, 16);
+  record("ui.focus_section_jump", jump, 50);
+  record("ui.focus_end_card", endCard, 50);
+  record("ui.zero_state", zero, 50);
+  record("ui.week_popover", week, 50);
+  const p50 = (xs) => stats(xs).p50 ?? 0;
+  results.metrics["ui.delight_overhead"] = { value: +Math.max(0, p50(full) - p50(off)).toFixed(2), budget: 3, note: `E in Focus: p50 at level full ${p50(full)} ms minus level off ${p50(off)} ms (n=${full.length}/${off.length})` };
+  console.error(`${"ui.delight_overhead".padEnd(30)} ${results.metrics["ui.delight_overhead"].value} ms (full ${p50(full)} − off ${p50(off)})`);
+  // The tail too: p95 at level full minus level off (a slot line or a ledger flush on a slow key).
+  const p95 = (xs) => stats(xs).p95 ?? 0;
+  results.metrics["ui.delight_overhead_p95"] = { value: +Math.max(0, p95(full) - p95(off)).toFixed(2), budget: 8, note: `E in Focus: p95 at level full ${p95(full)} ms minus level off ${p95(off)} ms (n=${full.length}/${off.length})` };
+  console.error(`${"ui.delight_overhead_p95".padEnd(30)} ${results.metrics["ui.delight_overhead_p95"].value} ms (full ${p95(full)} − off ${p95(off)})`);
+}
+await delightBench();
+await insightsBench();
+await focusList();
 await focusList();
 
 // Q4: J J then Enter 30 ms later from the list: the thread must paint from the prefetch cache,
@@ -795,6 +1198,7 @@ await remindBench();
 }
 
 await sidebarBench();
+await paneBench();
 
 // Answer chips (docs/answer-chips.md §14), on the mock's fixtures (?chips=1: PO approval on top,
 // the three-ask group thread fourth). Digit keydown -> composer painted with the prepared body

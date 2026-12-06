@@ -31,6 +31,9 @@ interface Props {
   mine: Set<string>;
   now: Date;
   onOpen: (index: number) => void;
+  /** Double-click on the row itself (not its buttons or checkbox): the reading pane takes the
+   *  keyboard on this conversation. Absent: a double-click is two clicks. */
+  onOpenFocus?: (index: number) => void;
   /** Multi-selected (X). */
   checked?: boolean;
   onToggleCheck?: (index: number) => void;
@@ -53,6 +56,7 @@ export const ThreadRowView = memo(function ThreadRowView({
   mine,
   now,
   onOpen,
+  onOpenFocus,
   checked = false,
   onToggleCheck,
   onAction,
@@ -108,6 +112,14 @@ export const ThreadRowView = memo(function ThreadRowView({
       id={`row-${index}`}
       data-thread-id={row.id}
       onClick={() => onOpen(index)}
+      onDoubleClick={
+        onOpenFocus
+          ? (e) => {
+              if ((e.target as Element).closest("button, [role=checkbox]")) return;
+              onOpenFocus(index);
+            }
+          : undefined
+      }
       onMouseEnter={
         row.server
           ? undefined

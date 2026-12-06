@@ -149,22 +149,15 @@ stay visible in their own view, and nothing moves on the server.
 
 ## 6. Order
 
-`focus.order` setting: **Smart** (default), Newest first, Oldest first. Smart sorts by a score
-built only from the user's own data, then newest first within equal scores:
-
-| Signal | Weight | Source |
-|---|---|---|
-| From a person (not automated) | 32 | split feature cache: no `List-*` / `Precedence` header, no "X via Y" sender, at least one sender that is not a no-reply/bulk address |
-| Addressed To you (not only Cc / a list) | 16 | split feature cache `direct`: someone else sent a message with one of your addresses in To |
-| Waiting on you (someone else wrote last) | 8 | `Thread.lastMessageReceivedTimestamp > lastMessageSentTimestamp` |
-| Asks you (AI "Action for you: Yes") | 4 | cached summary or one-line summary (only when AI made one; nothing is requested) |
-| You've written to them before | 2 | READ-3 trust set: you sent mail to one of the senders |
-| Unread | 1 | Thread |
-
-So "people asking you directly and waiting on you" lead, "automated mail Cc'd to you" trails,
-and each item's chips say which signals placed it. No domain, name or rule is built in; "you" is
-every account address and identity. Views without split features (Starred, a mailbox outside
-the inbox) still get the Thread, AI and trust signals.
+**Superseded (Dec 2026): Smart is now routing, not a score.** See
+[docs/delight-and-focus.md](delight-and-focus.md) §1–§4: the score drifted because its inputs
+(unread, AI asks, waiting) changed while you walked and every order toggle recomputed. Smart now
+puts every conversation in one section fixed at the session's start: **Needs you** (a person,
+waiting on you, To you or the AI says it asks you, last 14 days; longest wait first), **New
+today**, **This week**, then the **backlog one month at a time** (newest month first). Inside a
+section people come first and automated mail is walked in sender batches. Unread is not an
+ordering signal. Newest / Oldest keep their plain meaning. Chips show captured signals only
+(unknown is never shown); "Cc or list" is no longer a chip.
 
 ## 7. Keys
 
@@ -185,10 +178,11 @@ stay free for answer chips (docs/answer-chips.md §4).
 
 Commands (all local, granted in `permissions/ui.toml`):
 
-- `focus_queue { view, skip: string[], limit, order }` → `{ total, items: [{ row: ThreadRow,
-  signals: { person, direct, waiting, ask, known, unread, score } }], version }`. `total` =
-  rows of the view not in `skip`. Order cached per (view, order) for 60 s; each call re-checks
-  membership against the current snapshot.
+- `focus_queue { view, session: { id, t0, tzOffsetMin }, order, skip, decided, limit, from? }` →
+  `{ total, version, partial, sections: [{ id, label, total, left, start }], items: [{ row, pos,
+  section, signals, batch? }], span }`. The session's capture is frozen (LRU of 4, no timer);
+  `focus_end { session }` drops it; `focus_counts { view, tzOffsetMin }` → `{ needs, today }`.
+  Full contract: [docs/delight-and-focus.md](delight-and-focus.md) §3.
 - `think_later_set { items: [{accountId, threadId}], resurfaceAt: number | null }` → entries.
   Parks (or re-parks) and sets the time.
 - `think_later_remove { threadIds }`.

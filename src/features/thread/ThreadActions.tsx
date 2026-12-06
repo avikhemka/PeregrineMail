@@ -131,8 +131,11 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
 /** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it.
  *  `target` false: the keys act on another message (the current one, ⌥↑ / ⌥↓): these buttons
  *  still answer the newest message, without showing keys that would do something else. */
-export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean }) {
+export function ReplyBar({ m, threadId, mine, target = true, preview = false }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean; preview?: boolean }) {
   const kinds = replyKinds(m, mine);
+  // Beside the list (reading pane, list region) ↵ moves into the conversation, never replies: Reply
+  // all shows no key there. R and F still reply from the list.
+  const keyed = (k: ReplyKind) => target && !(preview && k === "replyAll");
   return (
     <div className="tv-replybar" role="group" aria-label="Reply">
       {kinds.map((k, i) => {
@@ -144,15 +147,17 @@ export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView;
             className={`tv-reply${i === 0 ? " tv-reply--primary" : ""}`}
             data-reply={k}
             data-tip={REPLY_TITLE[k]}
-            data-cmd={target ? REPLY_COMMAND[k] : undefined}
+            data-cmd={keyed(k) ? REPLY_COMMAND[k] : undefined}
             onClick={(e) => {
               releaseAfterClick(e);
+              // Reply all from the preview is a click (no key): the command runs (it targets the
+              // pane's conversation once the click moved the keyboard there).
               startReply(k, threadId, m.id, target);
             }}
           >
             {REPLY_ICON[k](14)}
             <span>{REPLY_TITLE[k]}</span>
-            {key && target && <kbd>{displayKeys(key).join(" ")}</kbd>}
+            {key && keyed(k) && <kbd>{displayKeys(key).join(" ")}</kbd>}
           </button>
         );
       })}

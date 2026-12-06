@@ -1,0 +1,728 @@
+/* Insights (docs/insights.md §2). Tokens only. Charts use an ink ramp (--ins-1…4, ink at
+   12 / 30 / 55 / 85 % over the surface); accent only on the focused card and today's cell. No
+   red, no colour for "down". No motion on entry. */
+
+:root {
+  --ins-1: color-mix(in srgb, var(--ink) 12%, var(--surface));
+  --ins-2: color-mix(in srgb, var(--ink) 30%, var(--surface));
+  --ins-3: color-mix(in srgb, var(--ink) 55%, var(--surface));
+  --ins-4: color-mix(in srgb, var(--ink) 85%, var(--surface));
+  --ins-area: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.ins-page {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--surface);
+  border-radius: inherit;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  contain: strict;
+}
+
+/* Kept laid out while hidden (visibility only): showing it again needs no layout pass. */
+.ins-page[hidden] {
+  display: block;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.ins-inner {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 40px 32px 48px;
+}
+
+.ins-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.ins-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ins-since {
+  margin: 4px 0 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.ins-range,
+.ins-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ins-range-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.ins-range-btn:hover {
+  background: var(--hover);
+}
+
+.ins-range-btn.is-on {
+  background: var(--sunken);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ins-range-keys {
+  margin: 0 4px 0 6px;
+}
+
+.ins-keys {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: baseline;
+}
+
+.ins-page kbd {
+  display: inline-block;
+  min-width: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.ins-recap {
+  margin: 0 0 14px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.ins-recap strong {
+  color: var(--ink-2);
+}
+
+.ins-counting {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.ins-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.ins-span {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+  .ins-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ins-inner {
+    padding: 28px 16px 40px;
+  }
+}
+
+.ins-card {
+  position: relative;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  outline: none;
+}
+
+.ins-card.is-focused,
+.ins-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.ins-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ins-label {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ins-how-btn {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  font: italic 600 10px var(--font-display);
+  line-height: 16px;
+  cursor: default;
+}
+
+.ins-how-btn:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
+.ins-how {
+  position: absolute;
+  z-index: 5;
+  top: 40px;
+  right: 12px;
+  width: min(340px, calc(100% - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.ins-how p {
+  margin: 6px 0 0;
+  line-height: 1.45;
+}
+
+.ins-how-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ins-how-x {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: default;
+}
+
+.ins-num,
+.ins-numline,
+.ins-pnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-hero {
+  margin: 2px 0 6px;
+  line-height: 1;
+}
+
+.ins-num--hero {
+  font-family: var(--font-display);
+  font-size: 56px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.ins-hero-tail {
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
+.ins-main {
+  margin: 2px 0 6px;
+}
+
+.ins-main .ins-num {
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ins-support {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ins-muted {
+  color: var(--ink-3);
+}
+
+.ins-small {
+  font-size: 11.5px;
+}
+
+.ins-empty-main {
+  margin: 4px 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+}
+
+.ins-tip {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.ins-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin-left: 6px;
+  color: var(--link);
+  font: inherit;
+  cursor: default;
+}
+
+.ins-link:hover {
+  text-decoration: underline;
+}
+
+.ins-card-actions {
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.ins-card-actions .ins-link {
+  margin-left: 0;
+}
+
+.ins-btn {
+  appearance: none;
+  margin-top: 10px;
+  padding: 5px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 7px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: default;
+}
+
+.ins-btn--primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.ins-btn:disabled {
+  opacity: 0.5;
+}
+
+/* Card 2: the map */
+.ins-year-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.ins-year-top .ins-support {
+  margin: 0;
+}
+
+.ins-map-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.ins-map {
+  display: block;
+}
+
+.ins-map-month {
+  fill: var(--ink-3);
+  font-size: 9.5px;
+  font-family: var(--font-ui);
+}
+
+.ins-c {
+  fill: transparent;
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.ins-c--0 {
+  fill: transparent;
+  stroke: var(--rule);
+}
+
+.ins-c--1 {
+  fill: var(--ins-1);
+  stroke: none;
+}
+
+.ins-c--2 {
+  fill: var(--ins-2);
+  stroke: none;
+}
+
+.ins-c--3 {
+  fill: var(--ins-3);
+  stroke: none;
+}
+
+.ins-c--4 {
+  fill: var(--ins-4);
+  stroke: none;
+}
+
+.ins-c--before,
+.ins-c--notread,
+.ins-c--future {
+  fill: transparent;
+  stroke: color-mix(in srgb, var(--rule) 55%, transparent);
+  stroke-dasharray: 2 2;
+}
+
+.ins-c--future {
+  stroke: none;
+}
+
+.ins-c--caught {
+  stroke: var(--ins-4);
+  stroke-width: 1.25;
+}
+
+.ins-c-dot {
+  fill: var(--surface);
+  stroke: var(--ins-4);
+  stroke-width: 1;
+}
+
+.ins-c-today {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.ins-c-cursor {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+
+.ins-readout {
+  min-height: 18px;
+  margin: 6px 0 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.ins-sw {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+}
+
+.ins-sw.ins-c--0 {
+  border-color: var(--rule);
+}
+
+.ins-sw.ins-c--1 {
+  background: var(--ins-1);
+}
+
+.ins-sw.ins-c--2 {
+  background: var(--ins-2);
+}
+
+.ins-sw.ins-c--3 {
+  background: var(--ins-3);
+}
+
+.ins-sw.ins-c--4 {
+  background: var(--ins-4);
+}
+
+.ins-sw.ins-c--caught {
+  margin-left: 8px;
+  border: 1.25px solid var(--ins-4);
+}
+
+.ins-sw.ins-c--before,
+.ins-sw.ins-c--notread {
+  margin-left: 8px;
+  border: 1px dashed var(--rule-strong);
+}
+
+.ins-sw--dot {
+  margin-left: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  border: 1px solid var(--ins-4);
+}
+
+/* Card 3 and 4: charts */
+.ins-chart {
+  display: block;
+  width: 100%;
+  height: 110px;
+  margin: 8px 0 2px;
+}
+
+.ins-chart-area {
+  fill: var(--ins-area);
+}
+
+.ins-chart-line {
+  fill: none;
+  stroke: var(--ins-4);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.ins-chart-line--soft {
+  stroke: var(--ins-2);
+}
+
+.ins-chart-dot {
+  fill: var(--ins-4);
+}
+
+.ins-chart-low {
+  fill: var(--surface);
+  stroke: var(--ins-4);
+  stroke-width: 1.25;
+}
+
+.ins-spark {
+  display: block;
+  margin-top: 10px;
+  max-width: 100%;
+}
+
+.ins-words {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+.ins-waiting {
+  margin-top: 10px;
+}
+
+.ins-waiting .ins-link kbd {
+  margin-right: 2px;
+}
+
+/* Card 6 */
+.ins-chapter {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.ins-sentences p {
+  margin: 0 0 4px;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.ins-sub {
+  margin: 14px 0 6px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ins-traits {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ins-ai-text {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 15px;
+}
+
+.ins-ai-text p {
+  margin: 0 0 4px;
+}
+
+.ins-ai-sheet {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  background: var(--surface-raised);
+}
+
+.ins-payload {
+  max-height: 160px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--sunken);
+  font-size: 11px;
+}
+
+.ins-ai-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ins-people {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+@media (max-width: 640px) {
+  .ins-people {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ins-plist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ins-prow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.ins-prow:hover {
+  background: var(--hover);
+}
+
+.ins-prow.is-cursor {
+  background: var(--accent-wash);
+}
+
+.ins-pname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-prow .ins-link {
+  visibility: hidden;
+}
+
+.ins-prow:hover .ins-link,
+.ins-prow.is-cursor .ins-link {
+  visibility: visible;
+}
+
+/* Card 7 */
+.ins-records {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.ins-records li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.ins-records li:last-child {
+  border-bottom: 0;
+}
+
+.ins-records strong {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-new span {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ins-4);
+}
+
+.ins-foot {
+  margin-top: 24px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ins-foot .ins-link {
+  margin-left: 0;
+}
+
+/* Cards below the first screen skip layout and paint until scrolled to (G Y paints the top). */
+.ins-card:not(.ins-card--time):not(.ins-card--year) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}

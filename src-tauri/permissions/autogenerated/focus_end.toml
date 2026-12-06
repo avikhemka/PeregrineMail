@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-end"
+description = "Enables the focus_end command without any pre-configured scope."
+commands.allow = ["focus_end"]
+
+[[permission]]
+identifier = "deny-focus-end"
+description = "Denies the focus_end command without any pre-configured scope."
+commands.deny = ["focus_end"]

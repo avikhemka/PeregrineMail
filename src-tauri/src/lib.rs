@@ -13,6 +13,7 @@ mod engine;
 mod focus;
 mod gmailsig;
 mod identity;
+mod insights;
 mod keychain;
 mod links;
 mod native;
@@ -155,8 +156,9 @@ pub fn run() {
             // background from sent mail (no network; its own thread).
             ai::reply::memory::start(ai_svc.clone(), Arc::new(ai::AppMail { db: db.clone(), accounts: accounts.clone(), search: None }));
             app.manage(split_engine);
-            // Focus mode's queue (docs/focus-mode.md): order cache only.
+            // Focus mode's sessions (docs/delight-and-focus.md §3): frozen captures, LRU of 4.
             app.manage(Arc::new(focus::Focus::default()));
+            app.manage(Arc::new(insights::Insights::default()));
             let compose = compose::Compose::new(
                 appdb.clone(),
                 db.clone(),
@@ -343,6 +345,18 @@ pub fn run() {
             snooze::commands::think_later_list,
             snooze::commands::think_later_restore,
             focus::focus_queue,
+            focus::focus_end,
+            focus::focus_counts,
+            focus::activity_bump,
+            focus::activity_summary,
+            focus::activity_clear,
+            insights::insights_snapshot,
+            insights::insights_refresh,
+            insights::insights_close,
+            insights::insights_people,
+            insights::insights_note,
+            insights::insights_reset,
+            insights::insights_ai,
             compose::commands::contacts_search,
             ai::commands::ai_key_set,
             ai::commands::ai_status,

@@ -33,6 +33,8 @@ interface Props {
   /** Snoozed's order (thread ids, soonest first) whenever it changes: the Shell picks the
    *  conversation E / # move on to from it, so triage follows the same order as J / K. */
   onOrder?: (threadIds: string[]) => void;
+  /** The cursor's conversation whenever it changes (null: none): the reading pane follows it. */
+  onCursor?: (threadId: string | null) => void;
 }
 
 /** Rows rendered at first (2,000 reminders all at once would cost G H ~300 ms); more follow as
@@ -53,7 +55,7 @@ function withDetail(s: ReminderItem): Display {
   };
 }
 
-export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen, onOrder }: Props) {
+export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen, onOrder, onCursor }: Props) {
   const [cursor, setCursor] = useState(0);
   const [editing, setEditing] = useState<ReminderItem | null>(null);
   const [editMode, setEditMode] = useState(true);
@@ -90,6 +92,13 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
     noteRemindersShown();
   }, [items]);
   const cur = shown[Math.min(cursor, shown.length - 1)];
+  const curId = cur?.threadId ?? null;
+  const onCursorRef = useRef(onCursor);
+  onCursorRef.current = onCursor;
+  useLayoutEffect(() => {
+    onCursorRef.current?.(curId);
+  }, [curId]);
+  useEffect(() => () => onCursorRef.current?.(null), []);
   const orderKey = shown.map((s) => s.threadId).join("\n");
   useEffect(() => {
     onOrder?.(orderKey ? orderKey.split("\n") : []);

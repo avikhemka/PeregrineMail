@@ -45,8 +45,14 @@ export const CONTEXTS = {
   "chip-draft": "A reply composer holding an answer-chip draft (?chips=1), focus in the body",
   focus: "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
   "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
+  "focus-checkpoint": "Focus mode's checkpoint card (Smart): Needs you, New today and This week decided, backlog left ('You’re caught up on this week'), no conversation on screen",
   "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
   sidebar: "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+  insights: "The Insights page (G Y; ?insights=rich is the seasoned user), its numbers in (data-insights-ready), a card focused, docs/insights.md §4",
+  "pane-list": "Reading pane on (?pane=right, docs/reading-pane.md): list, cursor's conversation beside it, the keyboard in the list region (data-pane-region=list)",
+  pane: "Reading pane on, the keyboard in the pane region (↵ on a row: data-pane-region=pane), the list still on screen",
+  "pane-selection": "Reading pane on, rows checked with X in the list (the pane shows the selection card)",
+  "pane-narrow": "Reading pane on in a window too narrow for it (800 px: main area under 764 px): one column, behaves as list / thread",
   attachments: "An attachment chip focused in a conversation with files on two messages (?attach=multi, A pressed), docs/attachments.md §3.2",
   preview: "The mock's Quick Look stub open over a conversation ([data-mock-preview]; the real QLPreviewPanel is key and takes every key)",
   "composer-attachments": "A composer attachment chip focused (F on a conversation with files, then ⌥⌘A)",
@@ -83,7 +89,8 @@ export const COMMANDS = {
     scheduled: "cursor moves to the next scheduled send (ScheduledView's own handler)",
   }, "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."),
   "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled", "focus"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], "mirror of nav.down: previous row / previous conversation; stops at the first row. In focus: back to the previous undecided conversation (a skipped one included)"),
-  "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled", "focus-end"], ["typing", "sheet", "settings"], {
+  "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled", "focus-end", "focus-checkpoint"], ["typing", "sheet", "settings"], {
+    "focus-checkpoint": "keep going: the walk carries on into the backlog (the first backlog conversation opens); with skipped ones in this week's sections, those first",
     "focus-end": "with skipped conversations: the walk goes through them again from the first (never opens the hidden list's cursor row)",
     list: "the cursor row's conversation opens (article.tv[data-thread-id] = row id), list hidden",
     search: "the result opens; the query is saved to recent searches",
@@ -91,8 +98,9 @@ export const COMMANDS = {
     drafts: "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
     snoozed: "the conversation of the cursor reminder opens",
     scheduled: "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
-  }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
-  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find", "focus"], ["list"], {
+  }, "Enter, Space and O (Gmail's open key). In an open conversation thread.open declines: Enter becomes compose.replyAll, Space attachment.quicklook and O thread.toggleMessage. In Scheduled only Enter edits (Space and O are inert). Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
+  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find", "focus", "focus-checkpoint"], ["list"], {
+    "focus-checkpoint": "stop here: focus ends, the list is back (no summary toast: the card was the summary)",
     focus: "focus ends: sidebar and list come back, the cursor on the conversation that was on screen (a composer, summary card or find bar over it closes first)",
     thread: "the conversation closes; the list shows with the cursor on that row",
     find: "focus back in the conversation (after a click into a message): the find bar closes first (highlights cleared), the conversation stays; the next Esc closes it",
@@ -124,7 +132,7 @@ export const COMMANDS = {
     thread: "the rail toggles; the open conversation stays open and re-measures to the new width",
     search: "the rail toggles; the results and the query stay",
     palette: "palette \"Toggle sidebar\": the rail toggles after the palette closes",
-  }, "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
+  }, "⌘B and ⌘\\ (by key position too); every case runs with each chord. In the composer body ⌘B is bold and ⌘\\ clears formatting; in To / Subject both do nothing. After a click into a message (focus handed back) both toggle. Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
 
   // Focus mode and Think later (docs/focus-mode.md)
   "focus.toggle": c("navigation", ["list", "split", "think-later", "focus", "focus-end"], ["typing", "composer", "sheet", "settings"], {
@@ -135,9 +143,19 @@ export const COMMANDS = {
     "focus-end": "leaves focus from the end card",
   }, "G then F. Search results, Drafts, Reminders, Scheduled, Sent, Trash and Spam answer with a toast ('Focus works on Inbox, a split, a mailbox or Think later')."),
   "go.thinkLater": c("navigation", ["list", "thread", "focus"], ["typing", "composer", "sheet", "settings"], "title becomes Think later (the pile, newest first); from focus it ends the walk first", "G then L"),
+  // docs/delight-and-focus.md §4.4
+  "focus.nextSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the rest of the current section counts as skipped; the section pill (data-focus-section) changes and the conversation on screen is the next section's first", "]"),
+  "focus.prevSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the section pill changes to the previous non-empty section and the conversation on screen is its first undecided one", "["),
+  // docs/insights.md §1
+  "go.insights": c("navigation", ["list", "thread", "split", "search", "think-later", "sidebar", "focus-end", "insights"], ["focus", "typing", "composer", "settings", "palette", "confirm-dialog", "chip-draft"], {
+    list: "the Insights page covers the list and reader (the sidebar stays), its numbers painted; Esc or G Y again: the same view, cursor and scroll as before, no request",
+    insights: "G Y again leaves (as Esc); any other G key leaves for that view",
+    "focus-end": "Insights over Focus's end card; Esc: the end card again",
+  }, "G then Y. Inert means: the keymap's go.insights is off there (a walk with a conversation on screen, the composer, every dialog) or the key is typed into a field."),
+  "progress.open": c("reading-and-misc", ["palette"], [], "palette only (Show your week): the Your week dialog opens; Esc closes it"),
 
   // ── triage ────────────────────────────────────────────────────────────
-  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread", "focus"], ["typing", "composer", ...MODALS, "snoozed", "scheduled", "focus-end"], {
+  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread", "focus"], ["typing", "composer", ...MODALS, "snoozed", "scheduled", "focus-end", "focus-checkpoint"], {
     focus: "a decision: marked done, the walk's next conversation opens (its order, not the list's) and 'N left' drops by one. On the end card E does nothing (the hidden list's cursor row is never touched)",
     list: "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
     thread: "the conversation is marked done and the next one opens (NAV-2)",
@@ -235,6 +253,9 @@ export const COMMANDS = {
     palette: "Settings opens on the AI section",
     "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it",
   }, "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"),
+  "ai.useRecommended": c("ai-search-palette", ["palette"], [], {
+    palette: "the recommended models go on (every job without its own choice shows 'Recommended · …' in Settings › AI › Per job) and a toast 'Recommended models are on · Z' shows; Z puts the choices and preset back",
+  }, "palette only, no key (docs/ai-speed-and-cost.md §6.3)"),
   "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"),
   "palette.open": c("ai-search-palette", ["list", "thread", "search", "selection", "snoozed", "scheduled", "settings", "add-account"], ["typing", "composer", "sheet"], {
     list: "the command palette opens with focus in its input",
@@ -325,6 +346,61 @@ export const COMMANDS = {
   "chips.prev": c("ai-search-palette", ["chips"], CHIP_MOVE_INERT, "← moves the highlight to the previous chip (wraps)", "←"),
   "chips.nextFlag": c("ai-search-palette", ["chip-draft"], ["composer", "thread", "list", "typing"], "⌘' selects the next placeholder or flag in the chip draft (wraps); typing replaces it; the status line shows a flag's source and fix", "⌘'. In a composer without a chip draft it does nothing."),
 };
+
+// ── Reading pane (docs/reading-pane.md §5, §11): where each key works or must do nothing with
+// the pane on. Merged into COMMANDS (works / inert lists, and the pane effects into `effect`).
+const PANE_CELLS = {
+  "nav.down": { works: ["pane-list", "pane", "pane-narrow"], effect: { "pane-list": "cursor moves; the pane follows ([data-pane-id] = the cursor row; a held J lands once, 90 ms after the last repeat); focus stays in the list", pane: "the next conversation in the pane; the list cursor moves with it", "pane-narrow": "as in the list (one column)" } },
+  "nav.up": { works: ["pane-list", "pane"], effect: { "pane-list": "cursor moves up; the pane follows", pane: "the previous conversation in the pane; the cursor moves with it" } },
+  "thread.open": { works: ["pane-list", "pane-narrow"], inert: ["pane"], effect: { "pane-list": "↵ / Space / O: the keyboard moves into the pane (data-pane-region=pane) on the same conversation, marked read at once; no remount", "pane-narrow": "the conversation opens full width (Single layout)", pane: "declines: ↵ is Reply all, Space pages, O toggles a message" } },
+  "nav.back": { works: ["pane", "pane-selection"], inert: ["pane-list"], effect: { pane: "back to the list region: cursor on the same row, the pane unchanged", "pane-selection": "the selection clears; the pane shows the cursor's conversation again", "pane-list": "nothing: Esc never hides the pane" } },
+  "triage.archive": { works: ["pane-list", "pane", "pane-selection"], effect: { "pane-list": "the cursor row is marked done; the cursor moves to the next row and the pane follows", pane: "the pane's conversation is marked done; the next one opens in the pane", "pane-selection": "the checked rows are marked done; the selection card goes" } },
+  "triage.unread": { works: ["pane-list"], effect: { "pane-list": "the cursor row toggles unread; a preview's pending mark-as-read is cancelled" } },
+  "triage.star": { works: ["pane-list", "pane-selection"], effect: { "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows", "pane-selection": "every checked row is starred; the card stays" } },
+  "triage.undo": { works: ["pane-list"], effect: { "pane-list": "the row comes back; the cursor and the pane go back to it" } },
+  "select.toggle": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "the row is checked; the pane shows the selection card ('1 conversation selected' and the keys)" } },
+  "select.all": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "every row is checked; the selection card says 'All N in Inbox'" } },
+  "compose.reply": { works: ["pane-list"], effect: { "pane-list": "Reply to the pane's conversation; the composer docks over the pane, the list stays visible; the conversation is marked read" } },
+  "compose.forward": { works: ["pane-list"], effect: { "pane-list": "Forward the pane's conversation; the composer docks over the pane" } },
+  "compose.replyAll": { works: ["pane"], inert: ["pane-list"], effect: { pane: "Reply all on the pane's conversation", "pane-list": "↵ moves into the pane instead (no composer)" } },
+  "thread.nextMessage": { works: ["pane-list", "pane"], effect: { "pane-list": "the pane's next message becomes current, without leaving the list" } },
+  "thread.prevMessage": { works: ["pane-list", "pane"], effect: { "pane-list": "the pane's previous message becomes current, without leaving the list" } },
+  "thread.lastMessage": { works: ["pane-list"], effect: { "pane-list": "the pane's latest message becomes current" } },
+  "thread.toggleAll": { works: ["pane-list"], effect: { "pane-list": "⇧O expands every message in the pane" } },
+  "thread.toggleMessage": { works: ["pane"], inert: ["pane-list"], effect: { pane: "O collapses / expands the current message", "pane-list": "O moves into the pane (thread.open) and toggles nothing" } },
+  "thread.pageDown": { works: ["pane"], inert: ["pane-list"], effect: { pane: "Space pages the pane's conversation", "pane-list": "Space moves into the pane (thread.open); nothing scrolls" } },
+  "thread.find": { works: ["pane-list"], effect: { "pane-list": "the find bar opens at the top of the pane (the conversation is on screen); Esc closes it, the next Esc goes nowhere" } },
+  "layout.toggleSidebar": { works: ["pane-list", "pane"], inert: ["focus"], effect: { "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure", pane: "⌘B: the rail toggles; the pane keeps the keyboard (after a click into a message too)", focus: "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)" } },
+  "focus.toggle": { works: ["pane-list"], effect: { "pane-list": "focus takes the whole window (no pane); leaving it lands on the pane layout, list region" } },
+  "snooze.open": { works: ["pane-list"], effect: { "pane-list": "the snooze picker opens for the cursor row (the pane's conversation)" } },
+  "triage.trash": { works: ["pane-list", "pane-selection"], effect: { "pane-list": "the cursor row goes to the trash; the cursor moves on and the pane follows", "pane-selection": "the checked rows go to the trash; the card goes" } },
+  "thinkLater.toggle": { works: ["pane-list"], effect: { "pane-list": "the cursor row goes on the Think later pile; the cursor moves on and the pane follows" } },
+  "thread.mute": { works: ["pane-list"], effect: { "pane-list": "the cursor row is muted and leaves the list; the pane follows the next row" } },
+  "select.extendDown": { works: ["pane-list"], effect: { "pane-list": "the cursor row and the next are checked; the pane shows the selection card" } },
+  "compose.new": { works: ["pane-list"], effect: { "pane-list": "a new message opens, docked over the pane; the list stays visible" } },
+  "palette.open": { works: ["pane-list"], effect: { "pane-list": "the palette opens" } },
+  "help.shortcuts": { works: ["pane-list"], effect: { "pane-list": "the shortcut sheet opens" } },
+  "go.inbox": { works: ["pane-list"], effect: { "pane-list": "the Inbox; the pane follows its cursor" } },
+  "search.open": { works: ["pane-list"], effect: { "pane-list": "the search field in the list column, wide enough to read the query (the ⌘K hint steps aside); results listed, the pane follows them once they settle; typing never marks the top hit read" } },
+  "chips.pick4": { works: ["pane-list"], effect: { "pane-list": "the pane's chip row answers: a Reply composer docked over the pane (chip keys act on the conversation beside the list)" } },
+};
+
+COMMANDS["layout.toggleReadingPane"] = c("navigation", ["list", "thread", "pane-list", "pane", "pane-narrow", "palette"], ["typing", "composer", "sheet", "settings", "focus"], {
+  list: "the reading pane turns on: list and the cursor's conversation side by side (main.main--pane), the list region active",
+  thread: "the pane turns on with the open conversation in it and the keyboard there (pane region)",
+  "pane-list": "the pane turns off: Single layout, the list full width, cursor unchanged",
+  pane: "the pane turns off: the conversation stays open full width",
+  "pane-narrow": "off and on: the setting changes; turning it on says 'The reading pane shows when the window is wider'",
+  palette: "palette 'Turn reading pane on' / '…off' (the title follows the setting) toggles it after the palette closes",
+}, "⌘⇧\\ (by key position). Persists as layout.readingPane; cached so the first paint has the right layout. View › Reading Pane runs it too.");
+
+for (const [id, x] of Object.entries(PANE_CELLS)) {
+  const e = COMMANDS[id];
+  if (!e) throw new Error(`PANE_CELLS: no command ${id}`);
+  e.works = [...e.works, ...(x.works ?? [])];
+  e.inert = [...e.inert, ...(x.inert ?? [])];
+  e.effect = typeof e.effect === "string" ? { "*": e.effect, ...x.effect } : { ...e.effect, ...x.effect };
+}
 
 // ── keys that never reach the keymap (handled inside one component) ──────────────────
 // `source` + `match`: the generator checks the text is still in that file.
@@ -422,9 +498,21 @@ export const LOCAL_KEYS = [
   k("chipDraft.applyFix", "ai-search-palette", "chip-draft", ["alt+enter"], "on a flag selected with ⌘', ⌥↵ puts its fix in (one undo step); never a newline", "src/features/chips/chipDraft.ts", 'chord === "alt+enter" && s.selected'),
   k("chipDraft.sendConfirm", "ai-search-palette", "chip-draft", ["mod+enter"], "with a blank or a red flag left, the first ⌘↵ shows '1 blank left · ⌘↵ again to send' and sends nothing (a held ⌘↵ too); the second sends", "src/features/chips/chipDraft.ts", "s.armed = true;"),
   k("chipDraft.undo", "ai-search-palette", "chip-draft", ["mod+z"], "right after the draft lands (untouched), one ⌘Z removes the whole draft (⌘⇧Z puts it back until he types); after a silent fix it undoes the fix", "src/features/chips/chipDraft.ts", "one ⌘Z removes the whole draft"),
+  // recommended models (docs/ai-speed-and-cost.md §6.3)
+  k("recommendedModels.undo", "ai-search-palette", "list", ["z"], "while the 'Recommended models are on · Z' toast is the newest with Z: Z puts the per-job choices and the preset back ('Your model choices are back'); in a text field Z is a letter; once a newer undoable toast shows, Z is that one's", "src/features/ai/recommended.ts", 'e.key.toLowerCase() !== "z"', ["list", "settings"], ["typing"]),
   // find bar (⌘F in a conversation)
   k("findBar.keys", "reading-and-misc", "find", ["enter", "shift+enter", "mod+g", "mod+shift+g", "mod+f", "escape"], "↵ / ⌘G next, ⇧↵ / ⇧⌘G previous (wrapping, expanding / unfolding as it goes), ⌘F selects the field's text, Esc closes the bar, clears every highlight and gives the keys back to the conversation (J / K at once)", "src/features/thread/FindBar.tsx", "step(e.shiftKey ? -1 : 1);"),
   k("findBar.typing", "reading-and-misc", "find", ["e", "#", "s", "j", "!", "/", "?", "g i", "any"], "typed into the find field (the incremental search runs); no shortcut fires: nothing is marked done, trashed, starred, opened or navigated", "src/features/thread/FindBar.tsx", "Everything else is the field's"),
+  // Insights (docs/insights.md §4): every key but G Y is the view's own (InsightsView.tsx).
+  k("insights.cards", "navigation", "insights", ["j", "k", "down", "up", "tab", "shift+tab"], "the next / previous card gets the focus ring (2 px accent), scrolled into view", "src/features/insights/InsightsView.tsx", "return move(1);"),
+  k("insights.range", "navigation", "insights", ["[", "]"], "previous / next range (Week · Month · Year · All): the switch and the numbers change, no bridge call", "src/features/insights/InsightsView.tsx", 'setRange(RANGES[Math.max(0, Math.min(RANGES.length - 1, i + (chord === "]" ? 1 : -1)))]);'),
+  k("insights.how", "navigation", "insights", ["i"], "the focused card's How we count opens; I or Esc closes it (card 1: D&F's How we count)", "src/features/insights/InsightsView.tsx", 'return setHow((h) => (h === s.focused ? null : (s.focused as CardId)));'),
+  k("insights.enter", "navigation", "insights", ["enter"], "the focused card's one action: card 1 dismisses the tip, card 2 enters the map (day cursor on today), card 3 starts Focus, card 6 moves into its lists and ↵ on a row searches from: / to: that address", "src/features/insights/InsightsView.tsx", 'if (s.focused === "inbox") return fn.current.startFocus();'),
+  k("insights.map", "navigation", "insights", ["left", "right", "up", "down"], "in the map: the day cursor moves (←/→ a week, ↑/↓ a day) and the read-out follows; on card 6 ←/→ page the chapters", "src/features/insights/InsightsView.tsx", "setCursor((c) => Math.max(0, Math.min(last, (c ?? last) + d)));"),
+  k("insights.copy", "navigation", "insights", ["mod+c", "mod+shift+c"], "⌘C copies the focused card as plain text (people lists never); ⌘⇧C copies card 1 as a PNG image and says so in a toast", "src/features/insights/InsightsView.tsx", 'if (chord === "mod+shift+c") {'),
+  k("insights.escape", "navigation", "insights", ["escape"], "Esc closes a popover, else leaves the map or list, else leaves Insights (the view under it as it was)", "src/features/insights/InsightsView.tsx", "return fn.current.leave();"),
+  k("insights.inert", "navigation", "insights", ["e", "#", "r", "c", "h", "t", "z", "s", "1", "2", "3", "4"], "every triage, compose and chip key does nothing on the Insights page: no call reaches the mock, the page stays", "src/features/insights/InsightsView.tsx", "if (INERT.test(e.key) && !e.shiftKey) eat();"),
+  k("insights.global", "navigation", "insights", ["mod+k", "?"], "⌘K opens the palette and ? the shortcut sheet, as everywhere; closing them puts the focus back on the card", "src/features/insights/InsightsView.tsx", "⌘K and the rest: the keymap's"),
   k("latePrompt.keys", "reading-and-misc", "late-prompt", ["mod+enter", "e", "escape", "enter"], "⌘↵ sends now, E edits it, Esc keeps it scheduled (all three only once the prompt has been up 600 ms, never on a key repeat); a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field, or on Review) and gives focus back to that field or composer when answered; after E the next held send waits behind the composer; ⌘↵ in Scheduled or a composer rests 700 ms after an answer", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
 ];
 

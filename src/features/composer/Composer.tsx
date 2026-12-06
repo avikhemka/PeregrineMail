@@ -46,7 +46,7 @@ import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, attachHold, attachTotal, chipOf, holdText, mergeChips, twoStepHold, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
 import { justAnsweredLate } from "../scheduled/answered";
-import { useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
+import { ownTextMap, useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
 import { ChipStatus } from "../chips/ChipStatus";
 
 declare global {
@@ -94,6 +94,8 @@ export interface SendRequest {
   onUndone?: () => void;
   /** Answer chips: the chip context the reopened draft gets back (status line, flags, ⌘↵ rule). */
   chip?: ChipComposeInit;
+  /** Words in his own part of the message (quote and signature left out), for Insights. */
+  ownWords?: number;
 }
 
 /** ⌘⇧⌫ on a draft with content: it is saved, and deleted only once the undo window closes. */
@@ -592,6 +594,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       onReleased: chipSent?.released,
       onUndone: chipSent?.undone,
       chip: chipSent?.reopen,
+      ownWords: (() => {
+        const root = editor.current?.el();
+        return root ? ownTextMap(root).text.split(/\s+/).filter(Boolean).length : 0;
+      })(),
     });
     return true;
   };
@@ -1333,7 +1339,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           aria-haspopup="dialog"
           aria-expanded={laterOpen}
         >
-          <IconClockSmall size={13} /> Later
+          <IconClockSmall size={13} /> <span className="cmp-word">Later</span>
         </button>
         {scheduled && (
           <span className="cmp-scheduled" data-tip={keeps ? "Sending puts it back in Scheduled for this time. Clear it to send now." : "That time has passed: it sends now."}>

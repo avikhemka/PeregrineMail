@@ -8,11 +8,13 @@
 
 #![allow(dead_code)] // wired into commands/scheduler by later milestones
 
+pub(crate) mod activity;
 mod ai_cache;
 mod ai_usage;
 mod drafts;
 mod followups;
 pub(crate) mod identities;
+pub(crate) mod insights;
 mod migrations;
 mod outbox;
 mod purge;
@@ -90,6 +92,9 @@ pub struct AppDb {
     /// Bumped after every committed setting or identity write (`config_gen`): lets readers
     /// cache values derived from settings / addresses (READ-3 image policy inputs).
     config_gen: std::sync::atomic::AtomicU64,
+    /// The last day (days since 1970) the activity tables were pruned to retention: the prune
+    /// rides on the first activity flush of a day, so the summary read stays read-only.
+    pub(crate) activity_pruned: std::sync::atomic::AtomicI64,
 }
 
 pub type SettingHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
@@ -159,6 +164,7 @@ impl AppDb {
             reader: Mutex::new(reader),
             setting_hook: parking_lot::RwLock::new(None),
             config_gen: std::sync::atomic::AtomicU64::new(0),
+            activity_pruned: std::sync::atomic::AtomicI64::new(i64::MIN),
         })
     }
 

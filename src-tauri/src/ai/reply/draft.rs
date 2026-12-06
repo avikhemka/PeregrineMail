@@ -12,7 +12,7 @@
 //! the local check knows which sources each sentence cites.
 
 use super::facts::{ThreadFacts, file_meta};
-use crate::ai::context::{estimate_tokens, fmt_date, fmt_participant, truncate_chars};
+use crate::ai::context::{chars_for_tokens, estimate_tokens, fmt_date, fmt_participant, truncate_chars};
 use crate::ai::prompts::{is_citation_list, quote_reply};
 
 /// Longest citation token held before it is forwarded as text.
@@ -70,7 +70,7 @@ pub fn thread_block(f: &ThreadFacts, budget: usize) -> (String, usize, bool) {
             keep[i] = true;
             left -= c;
         } else if i == n - 1 {
-            let (t, _) = truncate_chars(&rendered[i], left.saturating_sub(8) * 4);
+            let (t, _) = truncate_chars(&rendered[i], chars_for_tokens(&rendered[i], left.saturating_sub(8)));
             left = 0;
             cut_newest = Some(t);
             keep[i] = true;

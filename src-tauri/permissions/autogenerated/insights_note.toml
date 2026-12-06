@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-insights-note"
+description = "Enables the insights_note command without any pre-configured scope."
+commands.allow = ["insights_note"]
+
+[[permission]]
+identifier = "deny-insights-note"
+description = "Denies the insights_note command without any pre-configured scope."
+commands.deny = ["insights_note"]

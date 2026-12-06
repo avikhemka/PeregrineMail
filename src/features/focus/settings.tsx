@@ -14,7 +14,7 @@ registerSettingsGroup({
     {
       id: "reading.focusOrder",
       label: "Focus order",
-      tip: "Smart puts people writing to you, and waiting on your answer, first.",
+      tip: "Smart: who is waiting on you first, then today’s and this week’s mail, then the backlog month by month.",
       keywords: ["focus mode", "lock in", "inbox zero", "order", "priority"],
       keys: ["focus.order"],
       palette: true,
