@@ -411,6 +411,7 @@
 }
 
 .ins-c--before,
+.ins-c--notread,
 .ins-c--future {
   fill: transparent;
   stroke: color-mix(in srgb, var(--rule) 55%, transparent);
@@ -494,7 +495,8 @@
   border: 1.25px solid var(--ins-4);
 }
 
-.ins-sw.ins-c--before {
+.ins-sw.ins-c--before,
+.ins-sw.ins-c--notread {
   margin-left: 8px;
   border: 1px dashed var(--rule-strong);
 }

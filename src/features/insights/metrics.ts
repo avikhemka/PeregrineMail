@@ -8,6 +8,7 @@ import { DECISION_KINDS, handled, saved, type Baseline, type CountLike } from ".
 import type { CountRow, DayRow } from "../delight/api";
 import type { ChapterJson, InsightRecord, InsightsData, MailDay, People, Records } from "./api";
 import { traitLine, traits, type Trait, type TraitInputs } from "./traits";
+import { projectionLine } from "../delight/momentum";
 
 export type Range = "week" | "month" | "year" | "all";
 export const RANGES: Range[] = ["week", "month", "year", "all"];
@@ -39,6 +40,9 @@ export const CHAPTER_EVERY = 2500;
 export const RECORD_REPLY_WEEK_MIN = 5;
 export const RECAP_MIN_DECISIONS = 20;
 export const MILESTONES = [100, 500, 1000, 2500, 5000, 10000];
+/** The fastest reply week's record id. "fastestReplyWeek" was the rolling-block version, which
+ *  could ratchet to a lucky alignment: a stored one is ignored, never shown. */
+export const FASTEST_WEEK = "fastestWeek";
 /** Reply buckets' upper edges in seconds (the Rust REPLY_EDGES); the last bucket is open. */
 export const REPLY_EDGES = [900, 1800, 3600, 7200, 14400, 28800, 43200, 86400, 129600, 172800, 259200, 345600, 604800, 1209600, 2592000];
 
@@ -192,7 +196,8 @@ export function timeCard(d: InsightsData, range: Range, baseline: Baseline, dism
 // ── card 2: your year ──────────────────────────────────────────────────────────────────
 export interface MapCell {
   day: string;
-  /** -1: after today; -2: before Peregrine (Handled); 0: nothing; 1-4: shade. */
+  /** -1: after today; -2: before counting began (Handled); -3: mail not read yet (Mail); 0:
+   *  nothing; 1-4: shade. */
   level: number;
   value: number;
   zero: boolean;
@@ -246,6 +251,8 @@ export function yearMap(d: InsightsData, mode: "handled" | "mail" | null, firstW
   const days = new Map(d.activity.days.map((x) => [x.day, x]));
   const mail = new Map(d.mail.map((x) => [x.day, x]));
   const startDay = d.activity.start?.day ?? null;
+  // Mail: days the first read has not reached yet are told apart from days with no mail.
+  const readFrom = d.mailDone ? null : d.mailReady ? (d.mailBackTo ?? today) : addDays(today, 1);
   const values: number[] = [];
   const cells: MapCell[] = [];
   for (let i = 0; i < MAP_WEEKS * 7; i++) {
@@ -259,6 +266,7 @@ export function yearMap(d: InsightsData, mode: "handled" | "mail" | null, firstW
       const p = per.get(day);
       value = p ? p.decided + p.replied : 0;
     } else {
+      if (readFrom && day < readFrom) level = -3;
       const md = mail.get(day);
       value = md ? md.recv + md.sent : 0;
     }
@@ -308,6 +316,7 @@ export function yearMap(d: InsightsData, mode: "handled" | "mail" | null, firstW
 /** The read-out for one cell. */
 export function readOut(d: InsightsData, cell: MapCell, mode: "handled" | "mail"): string {
   if (mode === "mail") {
+    if (cell.level === -3) return C.readNotRead(cell.day);
     const md = d.mail.find((x) => x.day === cell.day);
     return C.readMail(cell.day, md?.recv ?? 0, md?.sent ?? 0);
   }
@@ -318,6 +327,32 @@ export function readOut(d: InsightsData, cell: MapCell, mode: "handled" | "mail"
 }
 
 // ── card 3: inbox ──────────────────────────────────────────────────────────────────────
+/** Mail days in [from, to] with any mail: the one denominator for "a day" on cards 3 and 6. */
+export function mailWithMail(mail: readonly MailDay[], from: string, to: string): MailDay[] {
+  return mail.filter((x) => x.day >= from && x.day <= to && x.recv + x.sent > 0);
+}
+
+/** D&F's pace (the core's `pace7`, worked out here from the same rows): the median decisions
+ *  and Focus minutes over the active days of the last 7. */
+export function pace7(d: InsightsData): { activeDays: number; decisionsPerDay: number; focusMinPerDay: number } {
+  const from = addDays(d.today, -6);
+  const per = new Map<string, number>();
+  for (const c of d.activity.counts) if (c.day >= from && c.day <= d.today && DECISION_KINDS.has(c.kind)) per.set(c.day, (per.get(c.day) ?? 0) + c.n);
+  const active = [...per.entries()].filter(([, n]) => n > 0).map(([k]) => k);
+  return {
+    activeDays: active.length,
+    decisionsPerDay: median(active.map((k) => per.get(k)!)),
+    focusMinPerDay: median(active.map((k) => (d.activity.days.find((x) => x.day === k)?.focusMs ?? 0) / 60_000)),
+  };
+}
+
+/** Card 3's projection: D&F §9.2.5 unchanged (the end card's own function), on the latest
+ *  backlog sample. */
+export function inboxProjection(d: InsightsData): string | null {
+  const backlog = [...d.activity.days].reverse().find((x) => x.backlogClose !== null)?.backlogClose ?? null;
+  return projectionLine(pace7(d), backlog);
+}
+
 export interface InboxCard {
   zeroMode: boolean;
   sampledOnly: boolean;
@@ -347,18 +382,22 @@ export function inboxCard(d: InsightsData, range: Range, projection: (days: DayR
   let lowest: InboxCard["lowest"] = null;
   for (const p of pts) if (p.inbox !== null && (!lowest || p.inbox < lowest.value)) lowest = { value: p.inbox, day: p.day };
   const last = [...samples].reverse()[0];
-  // In and out: mean per active day in range.
+  // In and out: what arrived and what was decided over the same days (every day in range with
+  // mail, since counting began), so mail on a day off still counts against you. Shown from 7
+  // active days; "ahead" compares the range's totals.
   const per = perDay(d.activity.counts.filter((c) => c.day >= from && c.day <= d.today));
   const active = [...per.entries()].filter(([, v]) => v.decided > 0).map(([k]) => k);
   let inOut: string | null = null;
   let ahead = false;
-  if (active.length >= INOUT_MIN_ACTIVE) {
-    const mail = d.mail.filter((x) => active.includes(x.day));
-    const arrive = sum(mail.map((x) => x.recv)) / active.length;
-    const people = sum(mail.map((x) => x.recvPerson)) / active.length;
-    const decided = sum(active.map((k) => per.get(k)!.decided)) / active.length;
-    inOut = C.inOut(Math.round(arrive), Math.round(people), Math.round(decided));
-    ahead = decided >= arrive;
+  const since = start && start.day > from ? start.day : from;
+  const mailDays = mailWithMail(d.mail, since, d.today);
+  if (active.length >= INOUT_MIN_ACTIVE && mailDays.length) {
+    const arrived = sum(mailDays.map((x) => x.recv));
+    const people = sum(mailDays.map((x) => x.recvPerson));
+    const decided = sum([...per.entries()].filter(([k]) => k >= since).map(([, v]) => v.decided));
+    const n = mailDays.length;
+    inOut = C.inOut(Math.round(arrived / n), Math.round(people / n), Math.round(decided / n));
+    ahead = decided >= arrived;
   }
   const gone = d.records.backlogGone?.day ?? null;
   return {
@@ -432,7 +471,7 @@ export function repliesCard(d: InsightsData, range: Range): RepliesCard {
     const after = win(28);
     const hb = addHists(before);
     const ha = addHists(after);
-    if (sum(hb) >= REPLY_GATE && sum(ha) >= REPLY_GATE) beforeAfter = C.beforeAfter(replyTime(histMedian(hb)!), replyTime(histMedian(ha)!));
+    if (sum(hb) >= REPLY_GATE && sum(ha) >= REPLY_GATE) beforeAfter = C.beforeAfter(shortDay(start), replyTime(histMedian(hb)!), replyTime(histMedian(ha)!));
   }
   const spark: (number | null)[] = [];
   for (let k = 11; k >= 0; k--) {
@@ -462,6 +501,7 @@ export interface DoneCard {
   hidden: boolean;
   chips: string | null;
   caught: string | null;
+  flagged: string | null;
   summaries: string | null;
 }
 
@@ -472,12 +512,14 @@ export function doneCard(d: InsightsData, range: Range): DoneCard {
   const kinds = ["chip_sent", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown"];
   const hidden = kinds.every((x) => life(x) <= 0);
   const [fact, uns, style, prom] = [k("fix_fact"), k("fix_unsupported"), k("fix_style"), k("fix_promise")];
-  const caughtN = fact + uns + style + prom;
-  const parts = [fact ? C.caughtFact(fact) : null, uns ? C.caughtUnsupported(uns) : null, prom ? C.caughtPromise(prom) : null, style ? C.caughtStyle(style) : null].filter((x): x is string => !!x);
+  // A flagged promise went out as written: it is told apart from what was caught.
+  const caughtN = fact + uns + style;
+  const parts = [fact ? C.caughtFact(fact) : null, uns ? C.caughtUnsupported(uns) : null, style ? C.caughtStyle(style) : null].filter((x): x is string => !!x);
   return {
     hidden,
     chips: k("chip_sent") ? C.chips(k("chip_sent"), k("chip_words")) : null,
     caught: caughtN ? C.caught(caughtN, parts) : null,
+    flagged: prom ? C.flagged(prom) : null,
     summaries: k("summary_shown") ? C.summaries(k("summary_shown"), k("summary_msgs")) : null,
   };
 }
@@ -504,13 +546,14 @@ export interface Profile {
 export function profile(d: InsightsData, people: People | null, replySecs: number | null): Profile {
   const t = d.today;
   const from = addDays(t, -(PROFILE_DAYS - 1));
-  const mail = d.mail.filter((x) => x.day >= from && x.day <= t && x.recv + x.sent > 0);
+  const mail = mailWithMail(d.mail, from, t);
   const numbers: ChapterJson = {};
   const sentences: string[] = [];
   const enoughMail = mail.length >= PROFILE_MAIL_DAYS;
   if (enoughMail) {
-    const recv = Math.round(median(mail.map((x) => x.recv)));
-    const sent = Math.round(median(mail.map((x) => x.sent)));
+    // Same rule as card 3's "arrive a day": totals over the days with mail.
+    const recv = Math.round(sum(mail.map((x) => x.recv)) / mail.length);
+    const sent = Math.round(sum(mail.map((x) => x.sent)) / mail.length);
     sentences.push(C.recvSend(recv, sent));
     numbers.recvPerDay = recv;
     numbers.sentPerDay = sent;
@@ -539,8 +582,11 @@ export function profile(d: InsightsData, people: People | null, replySecs: numbe
   const decisions = handled(rows);
   const dk = (kinds: string[]) => sum(rows.filter((r) => kinds.includes(r.kind)).map((r) => r.n));
   const focusDec = sum(rows.filter((r) => DECISION_KINDS.has(r.kind) && r.surface === "focus").map((r) => r.n));
-  const replied = dk(["replied"]);
-  const words = dk(["words_sent"]);
+  // Words per reply: the words of replies only (`words_replied`), over the replies of the days
+  // that count them (a ledger from before the kind existed has replies without their words).
+  const wordDays = new Set(rows.filter((r) => r.kind === "words_replied" && r.n > 0).map((r) => r.day));
+  const replied = sum(rows.filter((r) => r.kind === "replied" && wordDays.has(r.day)).map((r) => r.n));
+  const words = dk(["words_replied"]);
   const per = perDay(d.activity.counts);
   const active30 = [...per.entries()].filter(([k, v]) => k > addDays(t, -30) && k <= t && v.decided + v.replied > 0).length;
   const inputs: TraitInputs = {
@@ -603,7 +649,7 @@ export function bestRun(activeDays: readonly string[], off: readonly [string, st
 }
 
 /** Records worked out from what is on this Mac now (the core keeps the best ever). */
-export function computeRecords(d: InsightsData): Records {
+export function computeRecords(d: InsightsData, firstWeekday = 0): Records {
   const out: Records = {};
   const per = perDay(d.activity.counts);
   for (const [day, v] of per) {
@@ -620,30 +666,50 @@ export function computeRecords(d: InsightsData): Records {
   const active = [...per.entries()].filter(([, v]) => v.decided + v.replied > 0).map(([k]) => k);
   const run = bestRun(active, d.offRanges);
   if (run && run.len > 1) out.bestRun = { value: run.len, day: run.last, extra: run.first };
-  // Fastest reply week (weeks ending on the day, 7-day blocks back from today).
-  if (d.mail.length) {
-    const oldest = d.mail[0].day;
-    for (let end = d.today; end >= oldest; end = addDays(end, -7)) {
-      const h = addHists(d.mail.filter((x) => x.day > addDays(end, -7) && x.day <= end));
+  // Fastest reply week: whole calendar weeks (the locale's), from the first whole week after
+  // counting began, never the week under way (fixed boundaries: no luckier alignment later).
+  const startDay = d.activity.start?.day;
+  if (d.mail.length && startDay) {
+    const s0 = weekStart(startDay, firstWeekday);
+    const first = s0 === startDay ? s0 : addDays(s0, 7);
+    const current = weekStart(d.today, firstWeekday);
+    for (let ws = first; ws < current; ws = addDays(ws, 7)) {
+      const we = addDays(ws, 6);
+      const h = addHists(d.mail.filter((x) => x.day >= ws && x.day <= we));
       if (sum(h) >= RECORD_REPLY_WEEK_MIN) {
         const m = histMedian(h)!;
-        if (!out.fastestReplyWeek || m < out.fastestReplyWeek.value) out.fastestReplyWeek = { value: Math.round(m), day: end };
+        if (!out[FASTEST_WEEK] || m < out[FASTEST_WEEK].value) out[FASTEST_WEEK] = { value: Math.round(m), day: ws };
       }
     }
   }
-  // Decision milestones and the day each was crossed (the rollup's total minus what the daily
-  // rows hold is what came before the window).
+  // Decision milestones and the day each was crossed.
+  for (const [m, day] of crossings(d, milestonesUpTo(lifetimeDecisions(d)))) out[`d${m}`] = { value: 0, day };
+  return out;
+}
+
+/** The day the lifetime decision count reached each of `marks` (ascending); a mark reached
+ *  before the daily rows begin is left out. The rollup's total minus what the daily rows hold
+ *  is what came before them. */
+export function crossings(d: InsightsData, marks: readonly number[]): [number, string][] {
+  const per = perDay(d.activity.counts);
   const life = lifetimeDecisions(d);
   const inWindow = sum([...per.values()].map((v) => v.decided));
   let acc = Math.max(0, life - inWindow);
-  const days = [...per.keys()].sort();
-  const pending = milestonesUpTo(life).filter((m) => m > acc);
-  for (const day of days) {
+  const pending = marks.filter((m) => m > acc);
+  const out: [number, string][] = [];
+  for (const day of [...per.keys()].sort()) {
     acc += per.get(day)!.decided;
-    while (pending.length && acc >= pending[0]) out[`d${pending.shift()}`] = { value: 0, day };
+    while (pending.length && acc >= pending[0]) out.push([pending.shift()!, day]);
   }
   return out;
 }
+
+/** A chapter's number from its milestone (500 is 1, 3,000 is 2, …), so a chapter skipped while
+ *  the page was closed never renumbers the others. */
+export const chapterNumber = (decisions: number) => (decisions < CHAPTER_FIRST ? 0 : 1 + Math.floor((decisions - CHAPTER_FIRST) / CHAPTER_EVERY));
+
+/** The day a chapter's milestone was reached (null: before the daily rows). */
+export const chapterDay = (d: InsightsData, milestone: number): string | null => crossings(d, [milestone])[0]?.[1] ?? null;
 
 export interface RecordRow {
   id: string;
@@ -667,7 +733,7 @@ export function recordRows(r: Records, range: Range, today: string): RecordRow[]
   add("lowestInbox", C.recLowestInbox, (x) => x.value.toLocaleString("en-US"));
   add("firstZero", C.recFirstZero, () => "");
   add("backlogGone", C.recBacklogGone, () => "");
-  add("fastestReplyWeek", C.recFastestWeek, (x) => replyTime(x.value));
+  add(FASTEST_WEEK, C.recFastestWeek, (x) => replyTime(x.value));
   const ms = Object.keys(r)
     .filter((k) => /^d\d+$/.test(k))
     .map((k) => Number(k.slice(1)))
@@ -684,7 +750,7 @@ export function mergeRecords(stored: Records, fresh: Records, today: string): Re
     if (!s) out[id] = f;
     else if (/^d\d+$|^firstZero$|^backlogGone$/.test(id)) continue;
     else if (s.day === today && f.day === today) out[id] = f;
-    else if ((id === "lowestInbox" || id === "fastestReplyWeek" ? f.value < s.value : f.value > s.value)) out[id] = f;
+    else if ((id === "lowestInbox" || id === FASTEST_WEEK ? f.value < s.value : f.value > s.value)) out[id] = f;
   }
   return out;
 }

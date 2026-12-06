@@ -2,7 +2,7 @@
 // data change and memoised. Hover and the day cursor move one read-out node (event delegation
 // by data-i, no layout reads, no re-render of the grid).
 
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { YearMap as Map } from "./metrics";
 import { MAP_WEEKS } from "./metrics";
 
@@ -32,7 +32,7 @@ const Grid = memo(function Grid({ map }: { map: Map }) {
       {map.cells.map((c, i) => {
         const w = Math.floor(i / 7);
         const d = i % 7;
-        const cls = c.level === -1 ? "ins-c ins-c--future" : c.level === -2 ? "ins-c ins-c--before" : `ins-c ins-c--${c.level}`;
+        const cls = c.level === -1 ? "ins-c ins-c--future" : c.level === -2 ? "ins-c ins-c--before" : c.level === -3 ? "ins-c ins-c--notread" : `ins-c ins-c--${c.level}`;
         return (
           <rect key={i} data-i={i} x={w * STEP} y={TOP + d * STEP} width={CELL} height={CELL} rx={2} className={`${cls}${c.caughtUp ? " ins-c--caught" : ""}`} />
         );
@@ -49,6 +49,7 @@ const Grid = memo(function Grid({ map }: { map: Map }) {
 
 export function YearMap({ map, cursor, readOut, label }: Props) {
   const out = useRef<HTMLParagraphElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const hover = useRef<number | null>(null);
   const width = MAP_WEEKS * STEP;
   const height = TOP + 7 * STEP;
@@ -56,6 +57,19 @@ export function YearMap({ map, cursor, readOut, label }: Props) {
   useEffect(() => {
     if (out.current) out.current.textContent = cursor !== null ? readOut(cursor) : "";
   }, [cursor, readOut]);
+  // A narrow window scrolls the map: it opens on today (the right end), and the day cursor
+  // stays in view. Only on mount and on a cursor move, never on hover.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, []);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || cursor === null) return;
+    const x = Math.floor(cursor / 7) * STEP;
+    if (x < el.scrollLeft) el.scrollLeft = Math.max(0, x - STEP);
+    else if (x + CELL > el.scrollLeft + el.clientWidth) el.scrollLeft = x + CELL + STEP - el.clientWidth;
+  }, [cursor]);
   const show = (i: number | null) => {
     if (hover.current === i || !out.current) return;
     hover.current = i;
@@ -63,7 +77,7 @@ export function YearMap({ map, cursor, readOut, label }: Props) {
   };
   return (
     <div className="ins-map-wrap">
-      <div className="ins-map-scroll">
+      <div className="ins-map-scroll" ref={scroller}>
         <svg
           className="ins-map"
           width={width}
@@ -80,7 +94,6 @@ export function YearMap({ map, cursor, readOut, label }: Props) {
           }}
           onMouseLeave={() => show(null)}
         >
-          <title>{aria}</title>
           <Grid map={map} />
           {cursor !== null && (
             <rect x={Math.floor(cursor / 7) * STEP - 1.5} y={TOP + (cursor % 7) * STEP - 1.5} width={CELL + 3} height={CELL + 3} rx={3} className="ins-c-cursor" pointerEvents="none" />

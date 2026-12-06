@@ -4,7 +4,8 @@ import { memo } from "react";
 
 import { insights as C, replyTime, shortDay } from "../delight/copy";
 import type { Chapter, People, WriteupPreview } from "./api";
-import type { Profile as P } from "./metrics";
+import { chapterNumber, type Profile as P } from "./metrics";
+import { localDay } from "../delight/api";
 import { traitLine } from "./traits";
 
 export interface ProfilePage {
@@ -68,7 +69,7 @@ export const ProfileBody = memo(function ProfileBody(p: Props) {
     <>
       <div className="ins-profile">
         <p className="ins-chapter ins-muted" data-insights-chapter={isLive ? "live" : String(ch!.id)}>
-          {isLive ? C.soFar : C.chapter(p.page.index + 1, new Date(ch!.at * 1000).toISOString().slice(0, 10))}
+          {isLive ? C.soFar : C.chapter(chapterNumber(ch!.decisions), localDay(new Date(ch!.at * 1000)))}
           {p.pages > 1 && (
             <span className="ins-pager">
               {" "}
@@ -82,7 +83,7 @@ export const ProfileBody = memo(function ProfileBody(p: Props) {
           <div className="ins-ai-text">
             <p>{ch.aiText}</p>
             <p className="ins-muted ins-small">
-              {C.aiBy(ch.aiModel ?? "AI", new Date(ch.at * 1000).toISOString().slice(0, 10))}{" "}
+              {C.aiBy(ch.aiModel ?? "AI", localDay(new Date(ch.at * 1000)))}{" "}
               <button type="button" className="ins-link" data-tip="Remove this write-up" onClick={p.onAiRemove}>
                 {C.aiRemove}
               </button>
@@ -120,7 +121,7 @@ export const ProfileBody = memo(function ProfileBody(p: Props) {
         {p.ai && ch && (
           <div className="ins-ai-sheet" role="dialog" aria-label="Write it up with AI">
             <p className="ins-sub">{C.aiWhat}</p>
-            <pre className="ins-payload">{JSON.stringify(ch.json, null, 2)}</pre>
+            <pre className="ins-payload">{p.ai.preview ? JSON.stringify(p.ai.preview.payload, null, 2) : "…"}</pre>
             {p.ai.preview && <p className="ins-support">{C.aiCost(p.ai.preview.provider === "anthropic" ? "the Claude API" : "OpenRouter", p.ai.preview.estCostUsd === null ? "unknown" : `$${p.ai.preview.estCostUsd.toFixed(4)}`)} {p.ai.preview.model}</p>}
             {p.ai.error && <p className="ins-support">{p.ai.error}</p>}
             <div className="ins-ai-actions">

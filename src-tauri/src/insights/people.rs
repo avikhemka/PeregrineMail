@@ -91,46 +91,71 @@ pub fn half_of(counts_desc: &[i64], total: i64) -> (i64, f64) {
     (counts_desc.len() as i64, acc as f64 / total as f64)
 }
 
-/// The pass. `split_of`: thread id → (split id, name) for threads in a split now.
-pub fn compute(r: &Reader, now: i64, split_of: &dyn Fn(&HashSet<String>) -> HashMap<String, (String, String)>) -> Result<People> {
+/// One display name per address: the name when every message from it carries the same one
+/// (or none), else the address itself (notifications@… sent on behalf of many people).
+#[derive(Default)]
+struct Name<'a> {
+    name: Option<&'a str>,
+    varies: bool,
+}
+
+impl<'a> Name<'a> {
+    fn see(&mut self, n: Option<&'a str>) {
+        let Some(n) = n.map(str::trim).filter(|n| !n.is_empty()) else { return };
+        match self.name {
+            None => self.name = Some(n),
+            Some(x) if x != n => self.varies = true,
+            _ => {}
+        }
+    }
+    fn get(&self, email: &str) -> String {
+        if self.varies { email.to_string() } else { self.name.map(str::to_string).unwrap_or_else(|| email.to_string()) }
+    }
+}
+
+/// The pass. `split_of`: thread id → (split id, name) for threads in a split now. `names`
+/// false (`insights.people` off): the two lists are left out and only the counts come back.
+pub fn compute(r: &Reader, now: i64, split_of: &dyn Fn(&HashSet<String>) -> HashMap<String, (String, String)>, names: bool) -> Result<People> {
     let from = now - WINDOW_DAYS * 86_400;
     let msgs = r.messages(from, now + 86_400, CAP)?;
     let capped = msgs.len() >= CAP;
     let recv: Vec<&Row> = msgs.iter().filter(|m| !m.from_me && !m.junk && !m.from.is_empty()).collect();
     let total = recv.len() as i64;
-    let mut by: HashMap<&str, (i64, Option<&str>, bool)> = HashMap::new();
+    let mut by: HashMap<&str, (i64, Name, bool)> = HashMap::new();
     for m in &recv {
-        let e = by.entry(m.from.as_str()).or_insert((0, None, m.person));
+        let e = by.entry(m.from.as_str()).or_insert((0, Name::default(), m.person));
         e.0 += 1;
-        if e.1.is_none() {
-            e.1 = m.from_name.as_deref().filter(|n| !n.trim().is_empty());
+        if names {
+            e.1.see(m.from_name.as_deref());
         }
     }
-    let mut list: Vec<(&str, (i64, Option<&str>, bool))> = by.into_iter().collect();
+    let mut list: Vec<(&str, (i64, Name, bool))> = by.into_iter().collect();
     list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
     let (half_senders, half_share) = half_of(&list.iter().map(|x| x.1.0).collect::<Vec<_>>(), total);
+    if !names {
+        return Ok(People { received: total, capped, half_senders, half_share, ..Default::default() });
+    }
     let senders = list
         .iter()
         .take(TOP_SENDERS)
-        .map(|(e, (n, name, person))| Sender { email: e.to_string(), name: name.map(str::to_string).unwrap_or_else(|| e.to_string()), count: *n, share: *n as f64 / total.max(1) as f64, person: *person })
+        .map(|(e, (n, name, person))| Sender { email: e.to_string(), name: name.get(e), count: *n, share: *n as f64 / total.max(1) as f64, person: *person })
         .collect();
     // Who you write to: replies in the window, by the person answered.
     let sent: Vec<&Row> = msgs.iter().filter(|m| m.from_me).collect();
-    let mut rep: HashMap<String, (Option<String>, Vec<i64>)> = HashMap::new();
-    for (inb, out) in r.replies_in(&sent, from, now + 86_400)? {
-        let e = rep.entry(inb.from.clone()).or_insert((None, Vec::new()));
-        if e.0.is_none() {
-            e.0 = inb.from_name.clone().filter(|n| !n.trim().is_empty());
-        }
+    let pairs = r.replies_in(&sent, from, now + 86_400)?;
+    let mut rep: HashMap<&str, (Name, Vec<i64>)> = HashMap::new();
+    for (inb, out) in &pairs {
+        let e = rep.entry(inb.from.as_str()).or_default();
+        e.0.see(inb.from_name.as_deref());
         e.1.push((out.date - inb.date).max(0));
     }
     let mut replied: Vec<Replied> = rep
         .into_iter()
         .map(|(email, (name, lat))| Replied {
-            name: name.unwrap_or_else(|| email.clone()),
+            name: name.get(email),
             replies: lat.len() as i64,
             median_secs: (lat.len() >= LATENCY_MIN).then(|| median(lat.clone())),
-            email,
+            email: email.to_string(),
         })
         .collect();
     replied.sort_by(|a, b| b.replies.cmp(&a.replies).then(a.email.cmp(&b.email)));

@@ -69,6 +69,15 @@ test("Thread, split and search: G Y opens over each; Esc comes back to the same 
   await leaveBack(app, (x) => ({ search: x.search?.value ?? null, cursor: x.cursor?.id ?? null }), "search");
 });
 
+test("A sidebar click from Insights leaves for the row clicked (Sent, then Starred)", { query: RICH }, async (app) => {
+  await openInsights(app);
+  await app.click(".sb .sb-item[data-cmd='go.sent']");
+  await app.until((x) => !x.insights && x.title === "Sent", "click Sent: Sent on screen, Insights gone");
+  await openInsights(app, "again, over Sent");
+  await app.click(".sb .sb-item[data-cmd='go.starred']");
+  await app.until((x) => !x.insights && x.title === "Starred", "click Starred: Starred on screen");
+});
+
 test("Think later and the sidebar: G Y works from both", { query: { ...RICH, pile: "3" }, covers: ["go.insights@think-later", "go.insights@sidebar"] }, async (app) => {
   await app.press("g l");
   await app.until((x) => x.title === "Think later" && x.rows.length, "Think later");
@@ -212,7 +221,8 @@ test("↵ on the year enters the map; arrows move the read-out; Esc leaves the m
 
 test("↵ on a sender row searches from: that address; ↵ on the inbox card starts Focus", { query: RICH, covers: ["insights.enter@insights"] }, async (app) => {
   let s = await openInsights(app);
-  for (let i = 0; i < 5; i++) await app.press("j");
+  // time, year, inbox, replies, done, records, profile: the last card.
+  for (let i = 0; i < 6; i++) await app.press("j");
   s = await app.until((x) => x.insights.focused === "profile", "the profile card");
   await app.press("enter");
   s = await app.until((x) => x.insights.mode === "list" && x.insights.rowCursor === "0", "in the lists");
@@ -236,8 +246,8 @@ test("Triage, compose and chip keys do nothing on the page: no call, the page st
   await app.unchanged(() => app.press("e", "#", "r", "c", "h", "t", "z", "s", "1", "2", "3", "4"), pick, "keys on the Insights page");
   const after = await calls(app);
   // Reads the list refreshes on its own may run meanwhile; no write may.
-  const changed = Object.keys(after).filter((k) => (after[k] ?? 0) !== (before[k] ?? 0) && !/^(activity_|insights_|focus_counts|settings_get|threads_|thread_get|search_|mailboxes_|splits_list|ai_status|snooze_returned|native_menu_state)/.test(k));
-  assert.deepEqual(changed, [], `no mail call from those keys: ${JSON.stringify(changed)}`);
+  const changed = Object.keys(after).filter((k) => (after[k] ?? 0) !== (before[k] ?? 0) && !/^(activity_|insights_|focus_counts|settings_get|threads_page|threads_count|search_|mailboxes_|splits_list|ai_status|snooze_returned|native_menu_state)/.test(k));
+  assert.deepEqual(changed, [], `no mail call from those keys (an open would show as thread_get): ${JSON.stringify(changed)}`);
 });
 
 test("E ×3 in the list, then G Y: 3 more decisions (opening flushes the ledger); Z and reopen: 2 more", { query: RICH }, async (app) => {

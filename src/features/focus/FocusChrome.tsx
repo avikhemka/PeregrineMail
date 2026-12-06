@@ -8,7 +8,6 @@ import { useEffect, useState, useSyncExternalStore, type MouseEvent } from "reac
 import "./focus.css";
 import "../delight/delight.css";
 import { displayKeys, keymap } from "../../lib/keys";
-import { plural } from "../../lib/format";
 import type { FocusOrder, FocusSection } from "./api";
 import { batchChip, signalChips, type FocusSession } from "./session";
 import { focusStore } from "./focusStore";
@@ -17,7 +16,7 @@ import { copy, duration, reward, shortDay } from "../delight/copy";
 import { MessageSlot } from "../delight/MessageSlot";
 import { Roll } from "../delight/Roll";
 import { HowWeCountButton } from "../delight/HowWeCount";
-import { level, paceLine } from "../delight/momentum";
+import { level, paceLine, projectionLine } from "../delight/momentum";
 import { ledger } from "../delight/ledger";
 import { sessionRows } from "../delight/focusDelight";
 import { refreshSummary, useSummary, weekCounts } from "../delight/summary";
@@ -366,12 +365,7 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
   const start = summary?.start ?? null;
   const backlog = today?.backlogClose ?? null;
   const pace = summary?.pace7;
-  let projection: string | null = null;
-  if (pace && pace.activeDays >= 3 && backlog && backlog > 0 && pace.decisionsPerDay > 0) {
-    const daysNeeded = Math.ceil(backlog / pace.decisionsPerDay);
-    const weeks = Math.ceil(daysNeeded / 7);
-    if (weeks <= 12) projection = copy.projection(Math.max(1, Math.round(pace.focusMinPerDay)), daysNeeded < 7 ? plural(daysNeeded, "day") : plural(weeks, "week"));
-  }
+  const projection = projectionLine(pace, backlog);
   let gone: string | null = null;
   if (backlog === 0 && start && start.inbox >= 200) {
     let seen = false;

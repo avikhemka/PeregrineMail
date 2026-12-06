@@ -10,8 +10,11 @@ import { tzArg } from "./api";
 import {
   addDays,
   bestRun,
+  chapterDay,
   chapterMilestone,
+  chapterNumber,
   computeRecords,
+  FASTEST_WEEK,
   doneCard,
   histMedian,
   inboxCard,
@@ -98,7 +101,7 @@ describe("card 1: time bought back", () => {
     expect(t7.equivalence).toBeNull();
     // The inbox line once decisions since the start reach the start inbox (200+).
     const ti = timeCard(data({ counts: [row(TODAY, "done", 300)], start: { day: "2026-12-01", inbox: 250 } }), "month", "mouse", []);
-    expect(ti.equivalence).toBe("You’ve decided more conversations than your whole inbox held on 1 Dec (250).");
+    expect(ti.equivalence).toBe("Since 1 Dec you’ve made more decisions than your inbox held that day (250).");
   });
 
   it("tip at 10 mouse moves, gone after dismissal, names the rebound key's command", () => {
@@ -141,11 +144,21 @@ describe("card 2: your year", () => {
     }
   });
 
+  it("Mail mode tells days the first read has not reached from days with no mail", () => {
+    const d = { ...data({ mail: [mail(addDays(TODAY, -3), { recv: 2 })] }), mailDone: false, mailBackTo: addDays(TODAY, -10) };
+    const m = yearMap(d, "mail", 1);
+    const at = (day: string) => m.cells.find((c) => c.day === day)!;
+    expect(at(addDays(TODAY, -20)).level).toBe(-3);
+    expect(at(addDays(TODAY, -5)).level).toBe(0);
+    expect(readOut(d, at(addDays(TODAY, -20)), "mail")).toMatch(/not read yet$/);
+    expect(yearMap({ ...d, mailDone: true }, "mail", 1).cells.some((c) => c.level === -3)).toBe(false);
+  });
+
   it("pre-start days blank in Handled, filled in Mail; the default mode needs 14 ledger days", () => {
     const d = data({ start: { day: "2026-11-01", inbox: 10 }, mail: [mail("2026-10-15", { recv: 4, sent: 1 })], counts: [row("2026-11-20", "done", 3)] });
     const h = yearMap(d, "handled", 1);
     expect(h.cells.find((c) => c.day === "2026-10-15")!.level).toBe(-2);
-    expect(readOut(d, h.cells.find((c) => c.day === "2026-10-15")!, "handled")).toBe("Thu 15 Oct · Before Peregrine");
+    expect(readOut(d, h.cells.find((c) => c.day === "2026-10-15")!, "handled")).toBe("Thu 15 Oct · before counting began");
     const m = yearMap(d, "mail", 1);
     expect(m.cells.find((c) => c.day === "2026-10-15")!.level).toBeGreaterThan(0);
     expect(readOut(d, m.cells.find((c) => c.day === "2026-10-15")!, "mail")).toBe("Thu 15 Oct · 4 received · 1 sent");
@@ -182,6 +195,14 @@ describe("card 3: inbox", () => {
     expect(inboxCard(data({ counts: six.map((d) => row(d, "done", 5)) }), "month", () => null).inOut).toBeNull();
   });
 
+  it("mail on days without decisions still counts: 'ahead' compares the range's totals", () => {
+    const all = Array.from({ length: 30 }, (_, i) => addDays(TODAY, -i));
+    const active = all.filter((_, i) => i % 4 === 0).slice(0, 8);
+    const c = inboxCard(data({ counts: active.map((d) => row(d, "done", 50)), mail: all.map((d) => mail(d, { recv: 40, recvPerson: 10 })) }), "month", () => null);
+    expect(c.inOut).toBe("40 arrive a day (10 from people) · 13 decided a day");
+    expect(c.ahead).toBe(false);
+  });
+
   it("the line breaks where no sample exists (never interpolated)", () => {
     const c = inboxCard(data({ days: [dayRow(addDays(TODAY, -2), { inboxClose: 10 }), dayRow(TODAY, { inboxClose: 8 })] }), "week", () => null);
     expect(c.points.map((p) => p.inbox).slice(-3)).toEqual([10, null, 8]);
@@ -196,10 +217,13 @@ describe("card 4: replies and words", () => {
     expect(histMedian(new Array(16).fill(0))).toBeNull();
   });
 
-  it("rounding steps: 5 min under an hour, hours under a day, half days after", () => {
+  it("rounding steps, always down: 5 min under an hour, hours under a day, half days after", () => {
     expect(replyTime(22 * 60)).toBe("~20 min");
-    expect(replyTime(19.4 * 3600)).toBe("~19 h");
-    expect(replyTime(58 * 3600)).toBe("~2.5 days");
+    expect(replyTime(24.9 * 60)).toBe("~20 min");
+    expect(replyTime(3 * 60)).toBe("~5 min");
+    expect(replyTime(19.9 * 3600)).toBe("~19 h");
+    expect(replyTime(58 * 3600)).toBe("~2 days");
+    expect(replyTime(60 * 3600)).toBe("~2.5 days");
     expect(replyTime(24 * 3600)).toBe("~1 day");
   });
 
@@ -210,14 +234,14 @@ describe("card 4: replies and words", () => {
     expect(r.typical).toBe(histMedian(hist(9, 9).map((v, i) => v + hist(1, 9)[i])));
     expect(repliesCard(data({ mail: [mail(TODAY, { replies: 4, replyHist: hist(1, 4) })] }), "month").empty).toBe(true);
     const ten = repliesCard(data({ mail: [mail(TODAY, { replies: 10, replyHist: hist(1, 10) })] }), "month");
-    expect(ten.typicalText).toBe("~25 min");
+    expect(ten.typicalText).toBe("~20 min");
     expect(ten.withinDay).toBe(100);
   });
 
   it("before and after need 10 replies in each window", () => {
     const before = mail("2026-09-01", { replies: 10, replyHist: hist(10, 10) });
     const after = mail(addDays(TODAY, -3), { replies: 10, replyHist: hist(4, 10) });
-    expect(repliesCard(data({ mail: [before, after] }), "month").beforeAfter).toBe("Before Peregrine ~2.5 days · last 4 weeks ~3 h");
+    expect(repliesCard(data({ mail: [before, after] }), "month").beforeAfter).toBe("Before 1 Oct ~2.5 days · last 4 weeks ~3 h");
     const nine = mail(addDays(TODAY, -3), { replies: 9, replyHist: hist(4, 9) });
     expect(repliesCard(data({ mail: [before, nine] }), "month").beforeAfter).toBeNull();
   });
@@ -247,6 +271,22 @@ describe("card 5: done for you", () => {
       { id: "f", kind: "commitment", severity: "info", text: "I will call tomorrow", start: 0, fix: null, note: "", source: null },
     ]);
     expect(c).toMatchObject({ chip_sent: 1, fix_fact: 1, fix_style: 0, fix_promise: 1 });
+  });
+
+  it("a silent rewrite counts only if what went out is closer to it than to the draft", () => {
+    const draft = "Thanks Priya, I can do Friday at three if that still works for the team.";
+    const rewrite = "Thanks Priya. Friday at 3 pm works for me; I will confirm the room by noon.";
+    const applied = [{ kind: "phrase" as const, text: draft, fix: rewrite, rewrite: true }];
+    expect(chipCounts(draft, rewrite, applied, []).fix_style).toBe(1);
+    // Reverted with ⌘Z, or retyped from scratch: nothing.
+    expect(chipCounts(draft, draft, applied, []).fix_style).toBe(0);
+    expect(chipCounts(draft, "Sorry, can't make it this week.", applied, []).fix_style).toBe(0);
+  });
+
+  it("a flagged promise is told apart from what was caught", () => {
+    const d = doneCard(data({ counts: [row(TODAY, "fix_fact", 1, "auto", "compose"), row(TODAY, "fix_promise", 2, "auto", "compose")] }), "month");
+    expect(d.caught).toBe("Peregrine caught 1 thing before it went out: 1 fact corrected to match the thread.");
+    expect(d.flagged).toBe("It flagged 2 new promises in what you sent.");
   });
 
   it("hidden at all zeros; lines left out at 0", () => {
@@ -284,7 +324,7 @@ describe("card 6: profile and traits", () => {
     const t = traits({ ...base, keyShare: 0.97, focusShare: 0.64, thinkShare: 0.09, activeOf30: 26 });
     // Margins past the threshold, normalised: thinker 0.125, steady 0.083, keyboard 0.078, focus 0.067.
     expect(t.map((x) => x.id)).toEqual(["thinker", "steady", "keyboard"]);
-    expect(traitLine(t[0], replyTime)).toBe("You park 9% of your mail to think about.");
+    expect(traitLine(t[0], replyTime)).toBe("You put 9% of what you decide on Think later.");
     expect(traitLine({ id: "keyboard", value: 97, strength: 0 }, replyTime)).toBe("97% of your decisions are from the keyboard.");
   });
 
@@ -301,6 +341,25 @@ describe("card 6: profile and traits", () => {
     const thin = profile(data({ mail: days.slice(0, 13) }), { ...people, halfShare: 0.29 }, null);
     expect(thin.sentences.some((s) => s.startsWith("You receive"))).toBe(false);
     expect(thin.sentences.some((s) => s.includes("senders bring"))).toBe(false);
+  });
+
+  it("words per reply count replies' words only, over the days that record them", () => {
+    const days = Array.from({ length: 30 }, (_, i) => addDays(TODAY, -i));
+    const counts = days.flatMap((d, i) => [
+      row(d, "done", 12),
+      row(d, "replied", 1),
+      // New mail and forwards add to words_sent, never to words per reply.
+      row(d, "words_sent", 400, "auto", "compose"),
+      ...(i < 25 ? [row(d, "words_replied", 30, "auto", "compose")] : []),
+    ]);
+    const p = profile(data({ counts }), null, null);
+    expect(p.traits.find((t) => t.id === "brief")?.value).toBe(30);
+  });
+
+  it("chapters are numbered by milestone and dated the day it was reached", () => {
+    expect([chapterNumber(500), chapterNumber(3000), chapterNumber(5500)]).toEqual([1, 2, 3]);
+    const d = data({ counts: [row("2026-11-10", "done", 300), row("2026-11-12", "done", 250), row(TODAY, "done", 10)] });
+    expect(chapterDay(d, 500)).toBe("2026-11-12");
   });
 
   it("chapters at 500 and then every 2,500", () => {
@@ -329,6 +388,19 @@ describe("card 7: records", () => {
     expect(C.next(nextMilestone(2051), nextMilestone(2051) - 2051)).toBe("Next: 2,500 decisions · 449 to go");
     expect(milestonesUpTo(31000)).toEqual([100, 500, 1000, 2500, 5000, 10000, 20000, 30000]);
     expect(C.recMilestone(1000)).toBe("1,000th decision");
+  });
+
+  it("fastest reply week: whole calendar weeks after counting began, never the week under way", () => {
+    const start = { day: "2026-11-04", inbox: 50 };
+    const fast = (day: string) => mail(day, { replies: 5, replyHist: hist(1, 5) });
+    const slow = (day: string) => mail(day, { replies: 5, replyHist: hist(9, 5) });
+    // Before counting began, and this week (Mon 30 Nov - today), are faster but never count.
+    const d = data({ start, mail: [fast("2026-10-20"), slow("2026-11-02"), slow("2026-11-10"), fast("2026-11-01"), fast("2026-12-01")] });
+    const r = computeRecords(d, 1);
+    expect(r[FASTEST_WEEK]).toEqual({ value: Math.round(histMedian(hist(9, 5))!), day: "2026-11-09" });
+    expect(recordRows(r, "all", TODAY).find((x) => x.id === FASTEST_WEEK)).toBeTruthy();
+    // The old rolling-block record is never shown.
+    expect(recordRows({ fastestReplyWeek: { value: 1, day: TODAY } }, "all", TODAY)).toEqual([]);
   });
 
   it("an off stretch does not break the best run; records only improve", () => {

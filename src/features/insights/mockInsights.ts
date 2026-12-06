@@ -133,7 +133,9 @@ export function installInsightsMock(d: Deps): void {
       if (!off) {
         const replied = Math.round(n / 9);
         counts.push({ kind: "replied", surface: "thread", via: "key", n: replied });
-        counts.push({ kind: "words_sent", surface: "compose", via: "auto", n: replied * Math.round(24 + r() * 30) });
+        const words = replied * Math.round(24 + r() * 30);
+        counts.push({ kind: "words_sent", surface: "compose", via: "auto", n: words });
+        counts.push({ kind: "words_replied", surface: "compose", via: "auto", n: Math.round(words * 0.85) });
         if (r() < 0.5) counts.push({ kind: "chip_sent", surface: "compose", via: "auto", n: 1 }, { kind: "chip_words", surface: "compose", via: "auto", n: 36 });
         if (r() < 0.18) counts.push({ kind: "fix_fact", surface: "compose", via: "auto", n: 1 });
         if (r() < 0.1) counts.push({ kind: "fix_unsupported", surface: "compose", via: "auto", n: 1 });
@@ -179,16 +181,19 @@ export function installInsightsMock(d: Deps): void {
   };
 
   d.register("insights_snapshot", async () => snapshot);
-  d.register("insights_refresh", async (args) => {
-    const a = args.args as { range: string };
+  d.register("insights_refresh", async () => {
     const out = data();
     const inputs = `mock-${++seq}`;
     snapshot = { json: JSON.stringify(out), inputs };
-    void a;
     return { data: out, inputs };
   });
   d.register("insights_close", async () => null);
-  d.register("insights_people", async () => (variant === "empty" ? null : variant === "rich" ? PEOPLE : { ...PEOPLE, senders: PEOPLE.senders.slice(0, 5), replied: PEOPLE.replied.slice(0, 3) }));
+  d.register("insights_people", async (args) => {
+    if (variant === "empty") return null;
+    const p = variant === "rich" ? PEOPLE : { ...PEOPLE, senders: PEOPLE.senders.slice(0, 5), replied: PEOPLE.replied.slice(0, 3) };
+    // insights.people off: counts only, as the core.
+    return (args?.args as { names?: boolean } | undefined)?.names === false ? { ...p, senders: [], replied: [], splits: [] } : p;
+  });
   d.register("insights_note", async (args) => {
     const n = args.note as Note;
     if (n.kind === "records") {
@@ -218,7 +223,12 @@ export function installInsightsMock(d: Deps): void {
   });
   d.register("insights_ai", async (args) => {
     const a = args.args as { action: string; chapterId: number };
-    if (a.action === "preview") return { preview: { provider: "openrouter", model: "example/model-small", estCostUsd: 0.0004 }, text: null, model: null };
+    if (a.action === "preview") {
+      const ch = chapters.find((c) => c.id === a.chapterId);
+      const { writeHour, ...rest } = (ch?.json ?? {}) as Record<string, unknown>;
+      const payload = typeof writeHour === "number" ? { ...rest, writeFrom: writeHour % 12 || 12, writeTo: (writeHour + 1) % 12 || 12, windowDays: 90 } : { ...rest, windowDays: 90 };
+      return { preview: { provider: "openrouter", model: "example/model-small", estCostUsd: 0.0004, payload }, text: null, model: null };
+    }
     if (a.action === "remove") {
       chapters = chapters.map((c) => (c.id === a.chapterId ? { ...c, aiText: null, aiModel: null } : c));
       return { preview: null, text: null, model: null };

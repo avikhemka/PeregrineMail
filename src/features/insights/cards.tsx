@@ -4,7 +4,7 @@
 import { forwardRef, memo, type ReactNode } from "react";
 import { insights as C, shortDay, weekdayDay } from "../delight/copy";
 import { displayKeys, keymap } from "../../lib/keys";
-import type { DoneCard, InboxCard, RecordRow, RepliesCard, TimeCard } from "./metrics";
+import { FASTEST_WEEK, type DoneCard, type InboxCard, type RecordRow, type RepliesCard, type TimeCard } from "./metrics";
 
 export interface CardProps {
   id: string;
@@ -151,7 +151,6 @@ function InboxChart({ c }: { c: InboxCard }) {
   const label = `Inbox from ${c.from ?? "–"} to ${c.to ?? "–"}${c.lowest ? `, lowest ${c.lowest.value} on ${shortDay(c.lowest.day)}` : ""}`;
   return (
     <svg className="ins-chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={label}>
-      <title>{label}</title>
       <path d={area} className="ins-chart-area" />
       <path d={path("backlog")} className="ins-chart-line ins-chart-line--soft" />
       <path d={path("inbox")} className="ins-chart-line" />
@@ -181,7 +180,7 @@ export const InboxBody = memo(function InboxBody({ c, needs, onFocus }: { c: Inb
           </p>
         )
       )}
-      {c.sampledOnly ? <p className="ins-support">{C.sampledOnly}</p> : <InboxChart c={c} />}
+      {c.sampledOnly ? <p className="ins-support">{c.zeroMode ? C.sampledOnlyZero : C.sampledOnly}</p> : <InboxChart c={c} />}
       {c.lowest && !c.sampledOnly && <p className="ins-support ins-muted ins-numline">{C.lowest(c.lowest.value, c.lowest.day)}</p>}
       {c.inOut && <p className="ins-support ins-numline">{c.inOut}</p>}
       {c.ahead && <p className="ins-support">{C.ahead}</p>}
@@ -224,7 +223,6 @@ function Spark({ v }: { v: (number | null)[] }) {
   });
   return (
     <svg className="ins-spark" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Typical reply time, week by week, last 12 weeks">
-      <title>Typical reply time, week by week, last 12 weeks</title>
       <path d={d} className="ins-chart-line" />
     </svg>
   );
@@ -267,6 +265,7 @@ export const DoneBody = memo(function DoneBody({ d }: { d: DoneCard }) {
     <>
       {d.chips && <p className="ins-support ins-numline">{d.chips}</p>}
       {d.caught && <p className="ins-support">{d.caught}</p>}
+      {d.flagged && <p className="ins-support">{d.flagged}</p>}
       {d.summaries && <p className="ins-support ins-numline">{d.summaries}</p>}
     </>
   );
@@ -283,7 +282,7 @@ export const RecordsBody = memo(function RecordsBody({ rows, next }: { rows: Rec
               {r.label}
               {r.value ? `: ${r.value}` : ""}
             </strong>{" "}
-            <span className="ins-muted">· {r.value ? weekdayDay(r.day) : shortDay(r.day)}</span>
+            <span className="ins-muted">· {r.id === FASTEST_WEEK ? C.weekOf(shortDay(r.day)) : r.value ? weekdayDay(r.day) : shortDay(r.day)}</span>
           </span>
           {r.isNew && (
             <span className="ins-new" aria-label={C.newMark} data-tip="Set in this range">

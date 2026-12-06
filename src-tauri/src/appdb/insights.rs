@@ -101,7 +101,7 @@ pub enum Better {
 pub fn better_of(id: &str) -> Better {
     match id {
         "mostHandled" | "longestFocus" | "bestRun" => Better::Max,
-        "lowestInbox" | "fastestReplyWeek" => Better::Min,
+        "lowestInbox" | "fastestWeek" => Better::Min,
         _ => Better::First,
     }
 }
@@ -151,10 +151,40 @@ pub struct MailHw {
     pub done: bool,
     /// The time zone the days were computed in (a change rebuilds).
     pub tz: String,
+    /// What the mail DB held before `cutoff` (unix seconds) when it was last looked at.
+    /// Everything from the cutoff on is re-read by the incremental pass anyway; a change before
+    /// it (late sync, a new account) walks the read back again.
+    pub cutoff: i64,
+    pub marks: Marks,
 }
 
-/// Bumped when how a mail day is computed changes: every stored day is read again.
-pub const MAIL_HW_VERSION: i64 = 1;
+/// All accounts together (no account id is stored): how many, the oldest message date, and the
+/// messages dated before the cutoff.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Marks {
+    pub accounts: i64,
+    pub oldest: i64,
+    pub count: i64,
+}
+
+/// Bumped when how a mail day is computed changes: every stored day is read again. 2: the
+/// marks above (a history read during an account's initial sync was never read again).
+pub const MAIL_HW_VERSION: i64 = 2;
+
+/// Messages before the cutoff may change by this many (or 1 %) before the read walks back: a
+/// few deletions of old mail are not worth a re-read.
+pub const MARKS_SLACK: i64 = 20;
+
+/// Whether old mail changed enough to read the history again: an account added or removed,
+/// older mail than before (by more than a day), or the count before the cutoff moved
+/// materially (an initial sync still filling in).
+pub fn marks_changed(old: &Marks, new: &Marks) -> bool {
+    if new.count == 0 {
+        return false;
+    }
+    old.count == 0 || old.accounts != new.accounts || new.oldest < old.oldest - 86_400 || (new.count - old.count).abs() > MARKS_SLACK.max(old.count / 100)
+}
 
 impl AppDb {
     // ---- mail_day --------------------------------------------------------------------------
@@ -306,27 +336,6 @@ impl AppDb {
             tx.execute("DELETE FROM insight_chapter", [])?;
             tx.execute("DELETE FROM insight_state", [])?;
             Ok(())
-        })
-    }
-
-    /// Seed the lifetime rollup from the daily rows once (a ledger written before the rollup
-    /// existed). Idempotent: only when the rollup is empty and has never been seeded.
-    pub fn activity_rollup_seed(&self) -> Result<bool> {
-        self.write(|tx| {
-            let seeded: bool = tx.query_row("SELECT 1 FROM insight_state WHERE key = 'rollup_seeded'", [], |_| Ok(true)).optional()?.unwrap_or(false);
-            if seeded {
-                return Ok(false);
-            }
-            let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM activity_rollup)", [], |r| r.get(0))?;
-            if empty {
-                tx.execute(
-                    "INSERT INTO activity_rollup (kind, surface, via, n, first_day)
-                     SELECT kind, surface, via, SUM(n), MIN(day) FROM activity_count WHERE n > 0 GROUP BY kind, surface, via",
-                    [],
-                )?;
-            }
-            tx.execute("INSERT INTO insight_state (key, value) VALUES ('rollup_seeded', 'true') ON CONFLICT(key) DO NOTHING", [])?;
-            Ok(empty)
         })
     }
 
@@ -513,20 +522,6 @@ mod tests {
         let done: i64 = r.rollup.iter().filter(|x| x.kind == "done").map(|x| x.n).sum();
         assert_eq!(done, 13);
         assert_eq!(r.rollup.iter().find(|x| x.kind == "done").unwrap().first_day, "2026-11-26");
-    }
-
-    #[test]
-    fn rollup_seed_runs_once() {
-        let t = testutil::open();
-        let db = &t.db;
-        db.write(|tx| {
-            tx.execute("INSERT INTO activity_count (day, kind, surface, via, n) VALUES ('2026-11-01', 'done', 'list', 'key', 9)", [])?;
-            Ok(())
-        })
-        .unwrap();
-        assert!(db.activity_rollup_seed().unwrap());
-        assert!(!db.activity_rollup_seed().unwrap());
-        assert_eq!(db.lifetime_decisions().unwrap(), 9);
     }
 
     #[test]

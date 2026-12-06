@@ -34,11 +34,14 @@ export interface AppliedFix {
   text: string;
   /** What went in ("" = deleted; null = filled by hand). */
   fix: string | null;
+  /** A whole rewrite: `text` is the draft before it, `fix` the rewritten draft. */
+  rewrite?: boolean;
 }
 
 /** What a sent chip reply adds to Insights' counts: the reply, the chip's words kept (token LCS,
  *  deleted words not counted), and the checker's fixes still in the sent text by kind; a new
- *  promise still flagged at send counts as flagged. A fix reverted before sending counts nothing. */
+ *  promise still flagged at send counts as flagged (shown apart: it went out as written). A fix
+ *  reverted before sending counts nothing. */
 export function chipCounts(draft: string, sent: string, applied: readonly AppliedFix[], flags: readonly AiFlag[]): Record<string, number> {
   const out: Record<string, number> = { chip_sent: 1, chip_words: keptWords(draft, sent), fix_fact: 0, fix_unsupported: 0, fix_style: 0, fix_promise: 0 };
   const kindOf = (k: AiFlag["kind"]): string | null =>
@@ -46,7 +49,9 @@ export function chipCounts(draft: string, sent: string, applied: readonly Applie
   for (const a of applied) {
     const key = kindOf(a.kind);
     if (!key) continue;
-    const kept = a.fix ? sent.includes(a.fix) : a.text ? !sent.includes(a.text) : true;
+    // A rewrite stands when what went out is closer to it than to the draft it replaced (so ⌘Z
+    // or a full retype counts nothing).
+    const kept = a.rewrite ? keptWords(a.fix ?? "", sent) > keptWords(a.text, sent) : a.fix ? sent.includes(a.fix) : a.text ? !sent.includes(a.text) : false;
     if (kept) out[key]++;
   }
   for (const f of flags) if (f.kind === "commitment" && f.text && sent.includes(f.text)) out.fix_promise++;
@@ -659,7 +664,7 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
         if (next !== text) {
           s.preFix = before;
           s.fixed += e.rewrite !== null ? 1 : applyEditsText(text, e.edits).applied.length;
-          if (e.rewrite !== null) s.applied.push({ kind: "phrase", text: "", fix: "" });
+          if (e.rewrite !== null) s.applied.push({ kind: "phrase", text, fix: next, rewrite: true });
           else for (const x of e.edits) s.applied.push({ kind: "contradicted", text: x.find, fix: x.replace });
           r.innerHTML = textToParagraphs(next);
           save();

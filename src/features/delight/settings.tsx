@@ -175,10 +175,8 @@ function DelightSettings() {
         <Segmented<"on" | "off">
           label="Insights"
           value={ins.value ? "on" : "off"}
-          onChange={(v) => {
-            void ins.set(v === "on");
-            if (v === "off") void insightsApi.reset(true).catch(() => {});
-          }}
+          // Off deletes the derived history in the core, wherever the setting is written.
+          onChange={(v) => void ins.set(v === "on")}
           options={[
             { value: "on", label: "On" },
             { value: "off", label: "Off" },

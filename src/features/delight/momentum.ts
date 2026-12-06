@@ -2,6 +2,8 @@
 // level / motion gate. Pure state, no React, so the rules are unit-tested; components subscribe.
 
 import { getSetting } from "../settings/store";
+import { plural } from "../../lib/format";
+import { copy } from "./copy";
 
 export type Level = "full" | "quiet" | "off";
 
@@ -119,6 +121,17 @@ export class MessageSlot {
 }
 
 export const messageSlot = new MessageSlot();
+
+// ── projection (§9.2.5) ──
+/** "At this week's pace: about 25 min a day for 2 weeks": from 3 active days in the last 7,
+ *  never past 12 weeks. The end card and Insights' card 3 share it. */
+export function projectionLine(pace: { activeDays: number; decisionsPerDay: number; focusMinPerDay: number } | null | undefined, backlog: number | null): string | null {
+  if (!pace || pace.activeDays < 3 || !backlog || backlog <= 0 || pace.decisionsPerDay <= 0) return null;
+  const daysNeeded = Math.ceil(backlog / pace.decisionsPerDay);
+  const weeks = Math.ceil(daysNeeded / 7);
+  if (weeks > 12) return null;
+  return copy.projection(Math.max(1, Math.round(pace.focusMinPerDay)), daysNeeded < 7 ? plural(daysNeeded, "day") : plural(weeks, "week"));
+}
 
 // ── pace (§8.5) ──
 

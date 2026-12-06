@@ -166,6 +166,13 @@ if (flag("--delight-only")) {
   console.log(JSON.stringify(results.metrics, null, 2));
   process.exit(0);
 }
+if (flag("--insights-only")) {
+  await insightsBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 if (flag("--sidebar-only")) {
   await sidebarBench();
   await browser.close();
@@ -274,16 +281,47 @@ async function paintAfter(p, act, cond, timeout = 3000) {
 // Insights (docs/insights.md §6): G Y -> every card painted from the snapshot; ] -> numbers
 // swapped (pure TypeScript); a map hover's read-out; Esc -> the previous view painted. Rich mock.
 async function insightsBench() {
-  const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await p2.goto(`${base}/?threads=3000&newmail=0&splits=0&insights=rich`);
-  await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
-  await sleep(500);
-  await p2.evaluate(() => document.activeElement?.blur?.());
+  const allCards = 'document.querySelector(".ins-page:not([hidden]) .ins-grid [data-insights-card=records]") && document.querySelector(".ins-page:not([hidden]) [data-insights-card=year] .ins-map")';
+  const freshPage = async () => {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p.goto(`${base}/?threads=3000&newmail=0&splits=0&insights=rich`);
+    await p.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+    await sleep(500);
+    await p.evaluate(() => document.activeElement?.blur?.());
+    return p;
+  };
+  // The first open of a session: the lazy chunk, the mount, the snapshot parse and every card's
+  // figures (the opens after it are a visibility flip). A fresh window each.
+  const first = [];
+  for (let i = 0; i < 5; i++) {
+    const p = await freshPage();
+    await p.keyboard.press("g");
+    const t = await paintAfter(p, () => p.keyboard.press("y"), allCards, 8000);
+    if (t !== null) first.push(t);
+    await p.close();
+  }
+  record("ui.insights_first_open", first, 250);
+  const p2 = await freshPage();
   const gy = async () => {
     await p2.keyboard.press("g");
     await p2.keyboard.press("y");
   };
-  // First open: the chunk and the first snapshot (not measured).
+  // J in the list before Insights was ever opened, and again after it has been opened and
+  // closed (it stays mounted, hidden): §6, nothing added to a key handler outside its view.
+  const keysOn = async (key, n) => {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      await p2.evaluate(() => (window.__pgKeyTimings = []));
+      await p2.keyboard.press(key);
+      await sleep(120);
+      out.push(...(await p2.evaluate(() => window.__pgKeyTimings ?? [])));
+    }
+    return out;
+  };
+  await keysOn("j", 5);
+  const jBefore = await keysOn("j", 40);
+  await keysOn("k", 40);
+  // First open: the chunk and the first snapshot (measured above on fresh windows).
   await gy();
   await p2.waitForSelector("[data-insights-ready]", { timeout: 10_000 });
   await p2.keyboard.press("Escape");
@@ -292,7 +330,6 @@ async function insightsBench() {
   const range = [];
   const back = [];
   const hover = [];
-  const allCards = 'document.querySelector(".ins-page:not([hidden]) .ins-grid [data-insights-card=records]") && document.querySelector(".ins-page:not([hidden]) [data-insights-card=year] .ins-map")';
   // keydown -> the condition holds in a DOM mutation callback: to the commit (the paint then
   // waits for the next vsync, up to 16.7 ms whatever the work), as ui.when_keystroke_preview.
   const commitAfter = async (act, cond) => {
@@ -351,10 +388,20 @@ async function insightsBench() {
     if (b !== null) back.push(b);
     await sleep(200);
   }
-  record("ui.insights_open", open, 80);
-  record("ui.insights_range", range, 32);
+  record("ui.insights_open", open, 50);
+  record("ui.insights_range", range, 16);
   record("ui.insights_map_hover", hover, 4);
-  record("ui.insights_back", back, 32);
+  record("ui.insights_back", back, 16);
+  // The spec's numbers hold at the median (budgets.json, stat p50); these keep the tail in check.
+  for (const k of ["ui.insights_open", "ui.insights_range", "ui.insights_back"]) results.metrics[`${k}_p95`] = results.metrics[k];
+  await p2.evaluate(() => document.activeElement?.blur?.());
+  await keysOn("j", 5);
+  const jAfter = await keysOn("j", 40);
+  record("ui.key_j_after_insights", jAfter, 50);
+  const before = stats(jBefore);
+  const after = stats(jAfter);
+  results.metrics["ui.insights_hidden_overhead"] = { value: +(after.p50 - before.p50).toFixed(2), note: `J p50 after an Insights open and close minus before (${after.p50} - ${before.p50} ms)` };
+  console.error(`ui.insights_hidden_overhead      ${results.metrics["ui.insights_hidden_overhead"].value} ms (J p50 ${before.p50} -> ${after.p50})`);
   await p2.close();
 }
 

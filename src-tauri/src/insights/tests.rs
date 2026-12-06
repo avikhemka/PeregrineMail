@@ -206,8 +206,24 @@ fn incremental_equals_full_and_rerun_changes_nothing() {
     incremental(db, &r, &utc(), day0(), 3).unwrap();
     let d = db.mail_days("2026-11-30").unwrap();
     assert_eq!(d[0].recv, full[17].recv + 1);
+    // Older mail synced late (an account's initial sync still filling in): past the 3 days, so
+    // the incremental pass sends the first read back to read it.
+    for k in 0..30 {
+        put(&c, &m(&format!("old-{k}"), &format!("t-old-{k}"), D0 - 10 * 86_400 + H, "late@acme.test"));
+    }
+    let hw = incremental(db, &r, &utc(), day0(), 4).unwrap();
+    assert!(!hw.done, "old mail that synced late is read again");
+    for _ in 0..1000 {
+        if backfill_slice(db, &r, &utc(), day0(), Duration::from_micros(1), 5).unwrap().done {
+            break;
+        }
+    }
+    let d = db.mail_days("2026-11-22").unwrap();
+    assert_eq!(d[0].recv, full[9].recv + 30);
+    // Nothing new: the next pass leaves the read done.
+    assert!(incremental(db, &r, &utc(), day0(), 6).unwrap().done);
     // A zone change rebuilds.
-    incremental(db, &r, &Tz::fixed("Asia/Kathmandu", 345), day0(), 4).unwrap();
+    incremental(db, &r, &Tz::fixed("Asia/Kathmandu", 345), day0(), 7).unwrap();
     let hw: MailHw = db.insight_state_get("mail_hw").unwrap().unwrap();
     assert_eq!(hw.tz, "Asia/Kathmandu");
     assert!(!hw.done, "the first read starts again");
@@ -221,8 +237,8 @@ fn no_address_is_stored() {
     let t = testutil::open();
     let db = &t.db;
     incremental(db, &r, &utc(), day0(), 1).unwrap();
-    apply_note(db, Note::Chapter { decisions: 500, json: json!({"recvPerDay": 5, "traits": ["keyboard"]}) }).unwrap();
-    assert!(apply_note(db, Note::Chapter { decisions: 3000, json: json!({"top": "person@acme.test"}) }).unwrap().chapter_id.is_none(), "a chapter with text is refused");
+    apply_note(db, Note::Chapter { decisions: 500, json: json!({"recvPerDay": 5, "traits": ["keyboard"]}), at: None }).unwrap();
+    assert!(apply_note(db, Note::Chapter { decisions: 3000, json: json!({"top": "person@acme.test"}), at: None }).unwrap().chapter_id.is_none(), "a chapter with text is refused");
     let mut rec = Records::new();
     rec.insert("mostHandled".into(), Record { value: 9.0, day: "2026-12-02".into(), extra: None });
     apply_note(db, Note::Records { records: rec, today: "2026-12-02".into() }).unwrap();
@@ -275,29 +291,71 @@ fn incremental_span_never_passes_the_window() {
     assert_eq!(incremental_span(&MailHw::default(), day0()), (day0(), day0()));
 }
 
-/// §6 budgets on a synthetic mailbox: `cargo test --release --lib insights::tests::timing -- --ignored --nocapture`.
+#[test]
+fn people_names_vary_and_off() {
+    let c = mail_db();
+    put(&c, &M { name: "Priya", ..m("a1", "t1", D0 + H, "priya@acme.test") });
+    put(&c, &M { name: "Priya", ..m("a2", "t2", D0 + 2 * H, "priya@acme.test") });
+    put(&c, &M { name: "Sam via Tracker", ..m("n1", "t3", D0 + H, "notify@tracker.test") });
+    put(&c, &M { name: "Lee via Tracker", ..m("n2", "t4", D0 + 2 * H, "notify@tracker.test") });
+    let r = Reader::new(&c, &[ME.into()]).unwrap();
+    let p = people::compute(&r, D0 + 3 * H, &|_| Default::default(), true).unwrap();
+    let name = |e: &str| p.senders.iter().find(|s| s.email == e).unwrap().name.clone();
+    assert_eq!(name("priya@acme.test"), "Priya");
+    assert_eq!(name("notify@tracker.test"), "notify@tracker.test", "names that vary show the address");
+    // People off: counts only, no address or name.
+    let off = people::compute(&r, D0 + 3 * H, &|_| Default::default(), false).unwrap();
+    assert!(off.senders.is_empty() && off.replied.is_empty());
+    assert_eq!((off.received, off.half_senders), (p.received, p.half_senders));
+}
+
+/// §6 budgets on the 100k fixture (`python3 tools/fixtures/gen_mailbox.py`, 203k messages over
+/// 24 months; scripts/bench.sh runs it), the mail DB read-only:
+/// `PEREGRINE_BENCH_DB=…/edgehill.db cargo test --release --lib insights::tests::timing_100k -- --ignored --nocapture`.
 #[test]
 #[ignore]
-fn timing() {
-    let c = mail_db();
-    // ~100k messages over 24 months.
-    {
-        let tx = c.unchecked_transaction().unwrap();
-        for i in 0..100_000i64 {
-            let d = i % 730;
-            let base = D0 - d * 86_400 + (i % 23) * H;
-            let id = format!("m{i}");
-            let t = format!("t{}", i / 3);
-            let mine = i % 9 == 0;
-            put(&tx, &M { folder: if mine { "sent" } else { "inbox" }, list: i % 4 == 0, ..m(&id, &t, base, if mine { ME } else { "person@acme.test" }) });
-        }
-        tx.commit().unwrap();
-    }
-    let r = Reader::new(&c, &[ME.into()]).unwrap();
+fn timing_100k() {
+    let path = std::env::var_os("PEREGRINE_BENCH_DB")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/fixtures/edgehill.db"));
+    assert!(path.exists(), "generate {} first", path.display());
+    let mdb = crate::db::Db::new(path);
+    let c = mdb.open_dedicated().unwrap().expect("fixture");
+    let me = ["alex@acme-workspace.test".to_string(), "alex.rivera@contoso-corp.test".to_string()];
+    let r = Reader::new(&c, &me).unwrap();
+    let now: i64 = c.query_row("SELECT MAX(date) FROM Message", [], |x| x.get(0)).unwrap();
+    let tz = utc();
+    let today = tz.day_of(now);
     let t = testutil::open();
     let db = &t.db;
+    let pct = |mut v: Vec<f64>, p: f64| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() as f64 - 1.0) * p).round() as usize]
+    };
+    let time = |n: usize, f: &mut dyn FnMut(usize)| -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                let t0 = std::time::Instant::now();
+                f(i);
+                t0.elapsed().as_secs_f64() * 1e3
+            })
+            .collect()
+    };
+    // The refresh's mail pass as it runs on every open after the first (marks + 4 days).
+    incremental(db, &r, &tz, today, 1).unwrap();
+    let inc = time(15, &mut |_| {
+        incremental(db, &r, &tz, today, 1).unwrap();
+    });
+    // One day of the first read, over the whole window (busy and quiet days alike).
+    let slice = time(60, &mut |i| {
+        let _ = r.days(&tz, today - 1 - (i as i64 * 12), today - 1 - (i as i64 * 12)).unwrap();
+    });
+    let ppl = time(5, &mut |_| {
+        let _ = people::compute(&r, now, &|_| Default::default(), true).unwrap();
+    });
+    // The ledger side: 400 days of counts and the 200 KB snapshot, from the app DB.
     for k in 0..400 {
-        let day = crate::appdb::activity::day_str(day0() - k);
+        let day = crate::appdb::activity::day_str(today - k);
         db.activity_bump(
             &crate::appdb::activity::ActivityBump {
                 day,
@@ -309,34 +367,13 @@ fn timing() {
         )
         .unwrap();
     }
-    let pct = |mut v: Vec<f64>, p: f64| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        v[((v.len() as f64 - 1.0) * p).round() as usize]
-    };
-    let time = |n: usize, f: &mut dyn FnMut()| -> Vec<f64> {
-        (0..n)
-            .map(|_| {
-                let t0 = std::time::Instant::now();
-                f();
-                t0.elapsed().as_secs_f64() * 1e3
-            })
-            .collect()
-    };
-    let inc = time(15, &mut || {
-        let _ = r.days(&utc(), day0() - 3, day0()).unwrap();
+    let (from, to) = (crate::appdb::activity::day_str(today - 399), crate::appdb::activity::day_str(today));
+    let range = time(30, &mut |_| {
+        let _ = db.activity_range(&from, &to).unwrap();
     });
-    let slice = time(15, &mut || {
-        let _ = r.days(&utc(), day0() - 100, day0() - 100).unwrap();
-    });
-    let range = time(30, &mut || {
-        let _ = db.activity_range("2025-10-29", "2026-12-02").unwrap();
-    });
-    db.insight_snapshot_put("page:month", &"x".repeat(200_000), "i", 1).unwrap();
-    let snap = time(30, &mut || {
-        let _ = db.insight_snapshot_get("page:month").unwrap();
-    });
-    let ppl = time(5, &mut || {
-        let _ = people::compute(&r, D0 + 86_400, &|_| Default::default()).unwrap();
+    db.insight_snapshot_put(SNAPSHOT_KEY, &"x".repeat(200_000), "i", 1).unwrap();
+    let snap = time(30, &mut |_| {
+        let _ = db.insight_snapshot_get(SNAPSHOT_KEY).unwrap();
     });
     for (k, v) in [("insights.refresh_incremental", inc), ("insights.backfill_slice", slice), ("insights.activity_range", range), ("insights.snapshot_read", snap), ("insights.people_90d", ppl)] {
         println!("BENCH {k} p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(v.clone(), 0.5), pct(v.clone(), 0.95), pct(v, 1.0));

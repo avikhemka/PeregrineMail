@@ -17,8 +17,8 @@ the change shipped in.
 - Inbox zero, a cleared split, a finished month and a shrinking inbox now each get a calm moment of their own.
 - The inbox shows how many people are waiting on you, with one press to start Focus.
 - Settings → Reading → Progress and celebration lets you tone all of this down or turn it off.
-- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply compared with before Peregrine. Everything is counted on your Mac, and every number explains how it was worked out.
-- Insights shows what was done for you: replies started from answer chips, and the facts, promises and phrasing Peregrine caught before you sent.
+- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply now compared with before Peregrine started counting. Everything is counted on your Mac, and every number explains how it was worked out.
+- Insights shows what was done for you: replies started from answer chips, the facts and phrasing Peregrine caught before you sent, and the new promises it flagged.
 - Insights describes your mail and how you handle it, in a few plain lines with the numbers behind them, and adds a new chapter as you go. You can ask AI to write it up, sending only those numbers.
 - Your records, each with its date: your busiest day, your best run, your lowest inbox.
 - Copy your time bought back as an image with `⌘⇧C`.

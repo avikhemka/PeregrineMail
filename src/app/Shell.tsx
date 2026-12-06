@@ -419,7 +419,9 @@ export function Shell() {
   useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));
 
   const setView = useCallback((v: View) => {
-    // Another view (G I, the sidebar, the end card's Think later): the walk ends.
+    // Another view (G I, the sidebar, a split tab, a notification, the native menu): Insights
+    // leaves for it, and the walk ends.
+    insightsStore.hide();
     if (focusStore.active) focusStore.exit();
     closeSearchRef.current();
     setPanel(null);
@@ -1140,6 +1142,7 @@ export function Shell() {
         if (req.threadId) ledger.record("replied", sentFrom, sentVia, [req.threadId]);
         // Insights: the words of his own part of what was sent (docs/insights.md §5.1).
         if (req.ownWords) ledger.recordAuto("words_sent", "compose", req.ownWords);
+        if (req.ownWords && req.threadId) ledger.recordAuto("words_replied", "compose", req.ownWords);
         req.onReleased?.();
       },
     });
@@ -1861,6 +1864,11 @@ export function Shell() {
   useEffect(() => {
     if (!insightsOn) insightsStore.hide();
   }, [insightsOn]);
+  // Whatever opens a conversation or a panel (a notification, a menu item, a click) leaves
+  // Insights for it: one place, not per command.
+  useEffect(() => {
+    if (openId !== null || panel !== null) insightsStore.hide();
+  }, [openId, panel]);
   // Insights' "Make a split" on a sender: Edit splits with a From rule for that address.
   useEffect(() => {
     const onNew = (e: Event) => {

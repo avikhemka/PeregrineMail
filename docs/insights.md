@@ -76,8 +76,8 @@ With `insights.enabled` off, the command, the palette entry and the popover row 
 ## 2. Page
 
 - Content centred, max 880 px, 40 px top padding, 32 px side gutters (16 px under 640 px).
-- **Header.** Left: "Insights" in the display face, 28 px. Right: range switch **Week · Month ·
-  Year · All**, default Month, remembered in prefs. Under the title, muted 12 px: "Since 2 Dec 2026 ·
+- **Header.** Left: "Insights" in the display face, 28 px. Right: range switch **7 days · 30 days ·
+  12 months · All** (rolling ranges, named so: card 1's month line is calendar months), default 30 days, remembered in prefs. Under the title, muted 12 px: "Since 2 Dec 2026 ·
   Everything here is counted on this Mac". The date is `activity.start.day`. While the first mail
   read runs the line ends "· Reading your mail history, back to Mar 2025".
 - **Recap line.** On the first open in a new week (locale first weekday), if last week had 20 or
@@ -119,7 +119,7 @@ range switch. Days are local.
 | 2 | Clicks from the same model; decisions = Σ n over decision kinds | "4,102 clicks you didn't make · 2,051 decisions" |
 | 3 | Σ n where `via='key'` ÷ Σ n where `via in (key, click)`, over decisions and `replied`. Bulk is left out: it is neither. | "94% from the keyboard" |
 | 4 | This calendar month and the previous one. Month and Year ranges only, and only when the previous month has 5 or more active days. Never a percentage. | "This month ~1 h 10 min · last month ~40 min" |
-| 5 | One equivalence, only when true. 8 h or more: floor(hours ÷ 8) working days. Else decisions since start ≥ `activity.start.inbox` (and that is 200 or more): the inbox line. Else nothing. | "About 1 working day" / "You've decided more conversations than your whole inbox held on 2 Dec (2,051)." |
+| 5 | One equivalence, only when true. 8 h or more: floor(hours ÷ 8) working days. Else decisions since start ≥ `activity.start.inbox` (and that is 200 or more): the inbox line. Else nothing. | "About 1 working day" / "Since 2 Dec you've made more decisions than your inbox held that day (2,051)." (lifetime, so it says "Since") |
 | Tip | Only when some decision kind has 10 or more `via='click'` in range; the kind with the most. Key glyph from the live keymap. "Got it" (or `↵` on the card) adds the kind to `insight_state.tips_dismissed`; that tip never returns. | "You moved 42 conversations with the mouse. `L` does it from the keyboard." |
 
 - Baseline `none`: the main figure becomes the decisions count; lines 1 and 4 and the working-day
@@ -133,7 +133,8 @@ range switch. Days are local.
   Month labels on top. Today's cell has a 1.5 px accent outline. One SVG, 371 `<rect>`s.
 - **Switch** inside the card: **Handled** · **Mail**.
   - Handled = decisions + `replied` per day (AC). Days before `activity.start` are blank, with one
-    label: "Before Peregrine".
+    label: "Before counting began" (the ledger's start, not a first-use date: someone upgrading used
+    Peregrine before it).
   - Mail = `MD.recv + MD.sent` per day. This is real history, so a new user has a full map on day
     one. Default is Handled once 14 ledger days exist, else Mail.
 - **Shade.** 0 = `--line` outline only. Non-zero = 4 steps at the quartiles of the shown year's
@@ -157,7 +158,8 @@ range switch. Days are local.
 - **Chart.** `inbox_close` per day, 1.5 px ink line, area at ink 8 %; `backlog_close` as a lighter
   line. Today's point filled. Lowest point labelled "lowest 1,702 · 4 Dec". Days with no sample are
   breaks in the line, never interpolated.
-- **In and out.** Mean per active day in range of `MD.recv` against decisions. Shown from 7 active
+- **In and out.** `MD.recv` and decisions over the same days: every day in range with mail, since
+  counting began (mail on a day off still counts). The same "a day" as card 6. Shown from 7 active
   days. "36 arrive a day (9 from people) · 41 decided a day". When decided ≥ arrived over the range:
   "You're ahead of your mail."
 - **Projection.** D&F §9.2.5 unchanged, same gates (3 or more active days in 7, never past 12
@@ -186,7 +188,7 @@ range switch. Days are local.
   under an hour, to the hour under a day, else to half a day.
 - **Main.** "**~19 h** typical reply", then "62% within a day". Window: the trailing 28 days; if
   that has fewer than 10 replies, the trailing 12 weeks.
-- **Before and after.** "Before Peregrine ~58 h · last 4 weeks ~19 h". "Before" = the 90 days
+- **Before and after.** "Before 2 Dec ~58 h · last 4 weeks ~19 h" (the date counting began). "Before" = the 90 days
   before `activity.start.day`. Shown only with 10 or more replies in each window. Faster or slower,
   it is stated the same way, with no adjective and no colour.
 - **Sparkline.** Weekly medians over 12 weeks, 240 × 32. Weeks with fewer than 3 replies are gaps.
@@ -210,7 +212,7 @@ All counted at the confirmed send (after the undo window), so a discarded draft 
 | Line | Definition | Copy |
 |---|---|---|
 | Chips | `chip_sent` = replies sent that began from an answer chip. `chip_words` = the chip draft's words that are still in the sent text (token-level longest common subsequence of draft and sent; deleted words are not "written for you"). | "**84** replies started from a chip · **3,920** of its words you kept" |
-| Caught | Verifier results that survive in the sent text: `fix_fact` (contradicted, corrected), `fix_unsupported` (not in the thread, replaced then filled), `fix_style` (phrase or tone fix kept), `fix_promise` (a new commitment, flagged). A fix you reverted before sending is not counted. | "Peregrine caught **23** things before they went out: 9 facts corrected to match the thread, 6 details that weren't in the thread, 5 new promises flagged, 3 phrasing fixes." |
+| Caught | Verifier results that survive in the sent text: `fix_fact` (contradicted, corrected), `fix_unsupported` (not in the thread, replaced then filled), `fix_style` (phrase or tone fix kept), `fix_promise` (a new commitment, flagged: told apart, it went out as written). A fix you reverted before sending is not counted; a silent rewrite counts only when what was sent is closer to it than to the draft. | "Peregrine caught **18** things before they went out: 9 facts corrected to match the thread, 6 details that weren't in the thread, 3 phrasing fixes." "It flagged 5 new promises in what you sent." |
 | Summaries | `summary_shown` = a thread summary on screen for 1.5 s or more, once per thread per day (one-line row summaries never count). `summary_msgs` = messages those threads held. | "**312** summaries shown, covering 1,840 messages" |
 
 A line is left out at 0. None of this earns time. How we count says so: "Not counted as time bought
@@ -237,8 +239,8 @@ each shown as its number, not a label. Gate: 300 decisions in the window. Thresh
 | Keyboard | key share ≥ 90% | "97% of your decisions are from the keyboard." |
 | Focus | ≥ 60% of decisions with `surface='focus'` | "64% of your decisions happen in Focus." |
 | Decider | done + trash ≥ 80% of decisions and Think later < 5% | "You decide on first read: 86% done or trashed." |
-| Thinker | Think later ≥ 8% of decisions | "You park 9% of your mail to think about." |
-| Brief | `words_sent ÷ replied` ≤ 40, 20 or more sent | "Your replies average 28 words." |
+| Thinker | Think later ≥ 8% of decisions | "You put 9% of what you decide on Think later." |
+| Brief | `words_replied ÷ replied` ≤ 40, 20 or more sent | "Your replies average 28 words." |
 | Thorough | same ≥ 120 | "Your replies average 140 words." |
 | Quick | reply median ≤ 2 h (card 4's gate) | "You usually answer people within ~2 h." |
 | Steady | active ≥ 24 of the last 30 days | "Active 26 of the last 30 days." |
@@ -289,7 +291,7 @@ day can lower that day's value before the day closes; after that a record stands
 | Best run | longest run of consecutive active days; a day with nothing recorded because `delight.level` was off does not break it |
 | Lowest inbox | min `AD.inbox_low` |
 | First inbox zero · Backlog gone | first day `inbox_low = 0`; first day `backlog_close = 0` after a start ≥ 200 |
-| Fastest reply week | lowest weekly reply median with 5 or more replies (MD) |
+| Fastest reply week | lowest median of a whole calendar week (locale) after counting began, 5 or more replies (MD); never the week under way. Id `fastestWeek` |
 | Decisions | 100, 500, 1,000, 2,500, 5,000, 10,000, then every 10,000 (`activity_rollup`); the date each was crossed |
 
 Copy: "**Most handled in a day: 412** · Sat 14 Dec". "**1,000th decision** · 21 Dec". A record set
@@ -353,6 +355,7 @@ flush. They use a new `via` value `auto`, so they can never enter the keyboard s
 | Kind | surface | n | When |
 |---|---|---|---|
 | `words_sent` | compose | own words | confirmed send |
+| `words_replied` | compose | own words | confirmed send of a reply (the Brief / Thorough traits divide it by `replied`) |
 | `chip_sent`, `chip_words` | compose | 1 / kept words | confirmed send of a chip reply |
 | `fix_fact`, `fix_unsupported`, `fix_style`, `fix_promise` | compose | count | confirmed send, from the draft's verify record |
 | `summary_shown`, `summary_msgs` | thread | 1 / message count | a 1.5 s timer, never a key handler |
@@ -403,7 +406,7 @@ CREATE TABLE IF NOT EXISTS mail_day (
 
 ```sql
 CREATE TABLE IF NOT EXISTS insight_snapshot (   -- last computed page, painted first
-  key TEXT PRIMARY KEY,                         -- 'page:<range>' | 'profile'
+  key TEXT PRIMARY KEY,                         -- 'page' (one copy, written at most every 15 s while the first read runs)
   json TEXT NOT NULL,
   inputs TEXT NOT NULL,                         -- activity max(updated_at), mail data_version, TIME_MODEL_V, baseline, tz
   computed_at INTEGER NOT NULL);
@@ -437,7 +440,7 @@ place of the rest: "Progress counting is off. Turn it on in Settings › Reading
 
 - **Key paths.** Insights adds nothing to any key handler outside its own view. The new ledger
   kinds fire at send confirmation or on a timer. `ui.delight_overhead` stays at 3 ms.
-- **Open.** One bridge read returns `insight_snapshot['page:<range>']` and the view paints all
+- **Open.** One bridge read returns `insight_snapshot['page']` (one copy: the data is not range-specific) and the view paints all
   cards from it in the same frame. Then `insights_refresh` runs and swaps changed numbers in. With
   no snapshot yet, a card shows one muted "Counting…" line; no shimmer.
 - **Refresh** (Rust, `spawn_blocking`, its own read-only connection so list and reader queries
@@ -447,7 +450,11 @@ place of the rest: "Progress counting is off. Turn it on in Settings › Reading
      `MessageListDateIndex`, one delete-and-insert transaction per day, so re-running is harmless.
   3. First read: month by month, newest first, slices of at most 40 ms with 10 ms yields, paused
      while a Focus session is active. It resumes from `mail_hw` after a quit. Cards render with what
-     exists so far.
+     exists so far (the Mail map shows days not read yet apart from days with no mail). Older mail
+     that syncs later (an account still in its initial sync, a new account) is noticed by the
+     incremental pass: `mail_hw` keeps the mail DB's account count, oldest date and the count of
+     messages before its cutoff (no account id), and a material change sends the first read back
+     to the start.
   4. People lists: on demand, one 90-day pass, capped at 60,000 messages (then the card says "From
      your most recent 60,000 messages"), in-memory LRU keyed by `data_version`.
 - **Range switch.** Pure TypeScript over the cached daily rows, no bridge call.
@@ -464,7 +471,7 @@ measurement in `why` (D&F §14).
 | `insights.activity_range` | 10 | 400 days, aggregated in SQL |
 | `insights.refresh_incremental` | 60 | 4 days of `mail_day`, 100k fixture |
 | `insights.backfill_slice` | 40 | One slice of the first read |
-| `insights.people_90d` | 120 | Sender and recipient pass, 100k fixture, background |
+| `insights.people_90d` | 800 | Sender and recipient pass, 100k fixture (48.5k messages in 90 days), background, on demand; measured 411 ms p95 warm |
 | `ui.insights_open` | 50 | `G Y` → every card painted from the snapshot |
 | `ui.insights_range` | 16 | `]` → numbers swapped |
 | `ui.insights_map_hover` | 4 | Read-out move |
@@ -582,8 +589,8 @@ text, never a fixed sleep)
 ## 10. CHANGELOG (under `## Unreleased`; add the PR reference when it ships)
 
 ### New
-- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply compared with before Peregrine. Everything is counted on your Mac, and every number explains how it was worked out.
-- Insights shows what was done for you: replies started from answer chips, and the facts, promises and phrasing Peregrine caught before you sent.
+- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply now compared with before Peregrine started counting. Everything is counted on your Mac, and every number explains how it was worked out.
+- Insights shows what was done for you: replies started from answer chips, the facts and phrasing Peregrine caught before you sent, and the new promises it flagged.
 - Insights describes your mail and how you handle it, in a few plain lines with the numbers behind them, and adds a new chapter as you go. You can ask AI to write it up, sending only those numbers.
 - Your records, each with its date: your busiest day, your best run, your lowest inbox.
 - Copy your time bought back as an image with `⌘⇧C`.

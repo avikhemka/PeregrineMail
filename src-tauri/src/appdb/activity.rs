@@ -19,10 +19,10 @@ pub const RETENTION_DAYS: i64 = 400;
 pub const KINDS: &[&str] = &[
     "done", "trash", "spam", "moved", "muted", "snoozed", "thinking", "replied", "skipped",
     // docs/insights.md §5.1: counted at a confirmed send or on a timer, always `via = auto`.
-    "words_sent", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs",
+    "words_sent", "words_replied", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs",
 ];
 /// Kinds Insights adds (§5.1): never a decision, never time; recorded with `via = auto`.
-pub const AUTO_KINDS: &[&str] = &["words_sent", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs"];
+pub const AUTO_KINDS: &[&str] = &["words_sent", "words_replied", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs"];
 /// Kinds that are a decision on a conversation (not a reply or a skip).
 pub const DECISIONS: &[&str] = &["done", "trash", "spam", "moved", "muted", "snoozed", "thinking"];
 pub const SURFACES: &[&str] = &["focus", "list", "thread", "compose"];

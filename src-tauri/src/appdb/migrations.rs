@@ -319,7 +319,20 @@ CREATE TABLE IF NOT EXISTS insight_chapter (
   json TEXT NOT NULL, ai_text TEXT, ai_model TEXT);
 CREATE TABLE IF NOT EXISTS insight_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // 12: the lifetime rollup, rebuilt from the daily rows (`ROLLUP_REBUILD`, run in this
+    // migration's transaction). A ledger written before v11, or flushed between v11 and the
+    // first Insights open, is then counted in full. Exact: the rollup is younger than the
+    // 400-day retention, so every row it holds is still in `activity_count`.
+    r#"
+-- data only: see ROLLUP_REBUILD
+"#,
 ];
+
+/// Migration 12's data step (see its comment).
+const ROLLUP_REBUILD_V: usize = 12;
+const ROLLUP_REBUILD: &str = "DELETE FROM activity_rollup;
+INSERT INTO activity_rollup (kind, surface, via, n, first_day)
+  SELECT kind, surface, via, SUM(n), MIN(day) FROM activity_count WHERE n > 0 GROUP BY kind, surface, via;";
 
 /// Run the Insights migration again (tests: it is idempotent and repairs a missing table).
 #[cfg(test)]
@@ -456,6 +469,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         } else {
             tx.execute_batch(sql)?;
         }
+        if i + 1 == ROLLUP_REBUILD_V {
+            tx.execute_batch(ROLLUP_REBUILD)?;
+        }
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
         log::info!("appdb: migrated to schema v{}", i + 1);
@@ -467,6 +483,34 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::appdb::AppDb;
+
+    /// A v11 DB whose rollup missed the daily rows written before it (one flush after the
+    /// upgrade made it non-empty): v12 rebuilds it from them.
+    #[test]
+    fn v12_rebuilds_the_rollup_after_a_bump() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c).unwrap();
+        c.execute_batch(
+            "INSERT INTO activity_count (day, kind, surface, via, n) VALUES ('2026-10-01', 'done', 'list', 'key', 40), ('2026-12-01', 'done', 'list', 'key', 2), ('2026-12-01', 'trash', 'list', 'click', 0);
+             DELETE FROM activity_rollup;
+             INSERT INTO activity_rollup (kind, surface, via, n, first_day) VALUES ('done', 'list', 'key', 2, '2026-12-01');
+             PRAGMA user_version = 11;",
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        let rows: Vec<(String, i64, String)> = c
+            .prepare("SELECT kind, n, first_day FROM activity_rollup ORDER BY kind")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows, vec![("done".to_string(), 42, "2026-10-01".to_string())]);
+        // Reopening at v12 leaves it alone.
+        c.execute_batch("UPDATE activity_rollup SET n = n + 1").unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(c.query_row("SELECT n FROM activity_rollup", [], |r| r.get::<_, i64>(0)).unwrap(), 43);
+    }
 
     #[test]
     fn fresh_db_is_at_latest_with_all_tables() {

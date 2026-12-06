@@ -26,7 +26,7 @@ export interface TraitInputs {
   focusShare: number;
   doneTrashShare: number;
   thinkShare: number;
-  /** Words sent ÷ replies (null under WORDS_MIN_SENT replies). */
+  /** Words of replies ÷ replies (null under WORDS_MIN_SENT replies). */
   wordsPerReply: number | null;
   /** Card 4's typical reply time (null below its gate). */
   replySecs: number | null;
@@ -70,7 +70,7 @@ export function traitLine(t: Trait, replyTime: (secs: number) => string): string
     case "decider":
       return `You decide on first read: ${t.value}% done or trashed.`;
     case "thinker":
-      return `You park ${t.value}% of your mail to think about.`;
+      return `You put ${t.value}% of what you decide on Think later.`;
     case "brief":
     case "thorough":
       return `Your replies average ${t.value} words.`;

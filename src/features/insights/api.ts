@@ -105,7 +105,7 @@ export interface Tz {
 
 export type Note =
   | { kind: "records"; records: Records; today: string }
-  | { kind: "chapter"; decisions: number; json: ChapterJson }
+  | { kind: "chapter"; decisions: number; json: ChapterJson; at?: number }
   | { kind: "tip"; id: string }
   | { kind: "recapWeek"; week: string }
   | { kind: "level"; level: string; today: string };
@@ -114,6 +114,8 @@ export interface WriteupPreview {
   provider: "openrouter" | "anthropic";
   model: string;
   estCostUsd: number | null;
+  /** Exactly what Send sends (the chapter's numbers, display-ready). */
+  payload: ChapterJson;
 }
 
 async function backend() {
@@ -127,15 +129,16 @@ async function backend() {
 const call = async <T,>(cmd: string, args?: Record<string, unknown>) => (await backend()).invoke<T>(cmd, args);
 
 export const insightsApi = {
-  snapshot: (range: string) => call<{ json: string; inputs: string } | null>("insights_snapshot", { range }),
-  refresh: (args: { today: string; tz: Tz; inputs: string; range: string; focusActive: boolean; knownInputs: string | null }) =>
+  snapshot: () => call<{ json: string; inputs: string } | null>("insights_snapshot"),
+  refresh: (args: { today: string; tz: Tz; inputs: string; focusActive: boolean; knownInputs: string | null }) =>
     call<{ data: InsightsData | null; inputs: string }>("insights_refresh", { args }),
   close: () => call<null>("insights_close"),
-  people: (today: string) => call<People | null>("insights_people", { args: { today } }),
+  /** `names` false (`insights.people` off): the counts only, no address or name. */
+  people: (today: string, names: boolean) => call<People | null>("insights_people", { args: { today, names } }),
   note: (note: Note) => call<{ records: Records | null; chapterId: number | null }>("insights_note", { note }),
   reset: (disable: boolean) => call<null>("insights_reset", { disable }),
-  ai: (action: "preview" | "send" | "remove", chapterId: number, payload: ChapterJson | null = null) =>
-    call<{ preview: WriteupPreview | null; text: string | null; model: string | null }>("insights_ai", { args: { action, chapterId, payload } }),
+  ai: (action: "preview" | "send" | "remove", chapterId: number) =>
+    call<{ preview: WriteupPreview | null; text: string | null; model: string | null }>("insights_ai", { args: { action, chapterId } }),
 };
 
 /** The local zone as offsets over [from, to] (unix seconds): one sample a day, each change

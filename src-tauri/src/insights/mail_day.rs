@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::reply::memory::pairs::newest_inbound_before;
 use crate::appdb::activity::day_str;
-use crate::appdb::insights::{MailDay, reply_bucket};
+use crate::appdb::insights::{MailDay, Marks, reply_bucket};
 use crate::splits::features::classify_message;
 
 /// The user's time zone as offsets: `(utc seconds from, minutes east of UTC)`, ascending. The UI
@@ -247,6 +247,23 @@ impl<'a> Reader<'a> {
                     out.push((msgs[j].clone(), msgs[i].clone()));
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// What the mail DB holds before `cutoff`, all accounts together (no account id is kept):
+    /// (accounts, oldest message date, messages dated before `cutoff`), by
+    /// `MessageListDateIndex`. Compared with what the first read saw, so mail that syncs later
+    /// (an account's initial sync, a new account) is noticed and read (`insights::incremental`).
+    pub fn marks(&self, cutoff: i64) -> Result<Marks> {
+        let mut st = self.c.prepare_cached("SELECT MIN(date), COUNT(*) FROM Message WHERE accountId = ?1 AND date < ?2")?;
+        let mut out = Marks { accounts: self.accounts.len() as i64, ..Default::default() };
+        for a in &self.accounts {
+            let (oldest, n): (Option<i64>, i64) = st.query_row(rusqlite::params![a, cutoff], |r| Ok((r.get::<_, Option<i64>>(0).ok().flatten(), num(r.get_ref(1)?))))?;
+            if let Some(o) = oldest.filter(|_| n > 0) {
+                out.oldest = if out.count == 0 { o } else { out.oldest.min(o) };
+            }
+            out.count += n;
         }
         Ok(out)
     }

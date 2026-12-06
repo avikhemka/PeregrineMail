@@ -3,7 +3,7 @@
 // changed numbers in. Its keys are its own (capture listener while it is on top); only G Y is a
 // keymap command. Triage, compose and chip keys are inert here.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { insights as C, duration } from "../delight/copy";
 import { ledger } from "../delight/ledger";
 import { openPopover } from "../delight/popovers";
@@ -16,7 +16,6 @@ import { setSetting, useSettings } from "../settings/store";
 import { showToast } from "../../app/toasts";
 import { SEARCH_EVENT } from "../../app/nativeBridge";
 import { chordFromEvent, isEditableTarget, isImeKey, keymap } from "../../lib/keys";
-import { plural } from "../../lib/format";
 import { insightsApi, tzArg, type InsightsData, type People } from "./api";
 import { Card, DoneBody, HowPopover, InboxBody, RecordsBody, RepliesBody, TimeBody } from "./cards";
 import { ProfileBody, listRows, type AiState, type ProfilePage } from "./Profile";
@@ -28,7 +27,9 @@ import {
   chapterMilestone,
   computeRecords,
   doneCard,
+  chapterDay,
   inboxCard,
+  inboxProjection,
   lifetimeDecisions,
   mergeRecords,
   nextChapter,
@@ -67,36 +68,17 @@ function afterClose(fn: () => void): void {
   requestAnimationFrame(() => requestAnimationFrame(fn));
 }
 
-function projectionFor(days: InsightsData["activity"]["days"], data: InsightsData): string | null {
-  // D&F §9.2.5, unchanged: pace over the last 7 days' active days, never past 12 weeks.
-  const from = new Date(`${data.today}T12:00:00`);
-  from.setDate(from.getDate() - 6);
-  const f = localDay(from);
-  const perDay = new Map<string, number>();
-  for (const c of data.activity.counts) if (c.day >= f && ["done", "trash", "spam", "moved", "muted", "snoozed", "thinking"].includes(c.kind)) perDay.set(c.day, (perDay.get(c.day) ?? 0) + c.n);
-  const active = [...perDay.entries()].filter(([, n]) => n > 0).map(([d]) => d);
-  if (active.length < 3) return null;
-  const med = (xs: number[]) => {
-    const s = [...xs].sort((a, b) => a - b);
-    const n = s.length;
-    return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
-  };
-  const per = med(active.map((d) => perDay.get(d)!));
-  const focusMin = med(active.map((d) => (days.find((x) => x.day === d)?.focusMs ?? 0) / 60_000));
-  const backlog = [...days].reverse().find((x) => x.backlogClose !== null)?.backlogClose ?? 0;
-  if (!backlog || per <= 0) return null;
-  const need = Math.ceil(backlog / per);
-  const weeks = Math.ceil(need / 7);
-  if (weeks > 12) return null;
-  return `At this week’s pace: about ${Math.max(1, Math.round(focusMin))} min a day for ${need < 7 ? plural(need, "day") : plural(weeks, "week")}`;
-}
-
 type CardId = "time" | "year" | "inbox" | "replies" | "done" | "profile" | "records";
 
 /** `open`: on screen. Once opened the view stays mounted (hidden) so Esc paints the view under
  *  it at once and the next G Y paints the last numbers in the same frame; nothing runs while it
  *  is hidden. `active`: on screen with no dialog over it (its keys are live). */
-export default function InsightsView({ open = true, active }: { open?: boolean; active: boolean }) {
+/** How long a chapter waits for the people pass before it is saved without its senders line. */
+const CHAPTER_PEOPLE_WAIT_MS = 4000;
+
+/** Memoised (its props are two booleans): once opened and hidden, a Shell render (every list
+ *  key) never re-runs it (docs/insights.md §6: nothing on any key handler outside its view). */
+export default memo(function InsightsView({ open = true, active }: { open?: boolean; active: boolean }) {
   const { values } = useSettings();
   const baseline = (values["delight.baseline"] ?? "mouse") as Baseline;
   const level = values["delight.level"] ?? "full";
@@ -107,6 +89,8 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
   const [data, setData] = useState<InsightsData | null>(null);
   const [ready, setReady] = useState(false);
   const [people, setPeople] = useState<People | null>(null);
+  // The people pass answered (or failed, or took too long): a chapter may be saved.
+  const [peopleSettled, setPeopleSettled] = useState(false);
   const [needs, setNeeds] = useState<number | null>(null);
   const [mapMode, setMapMode] = useState<"handled" | "mail" | null>(null);
   const [focusIdx, setFocusIdx] = useState(0);
@@ -130,7 +114,7 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
       setData(d);
       if (!fresh) return;
       // Records: worked out here, kept by the core (only better ones replace).
-      const recs = computeRecords(d);
+      const recs = computeRecords(d, fw);
       void insightsApi.note({ kind: "records", records: recs, today: d.today }).catch(() => {});
       // Recap: once, the first open in a new week.
       if (values["insights.recap"] !== false) {
@@ -154,10 +138,11 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
     setAi(null);
     setRecapLine(null);
     setReady(false);
+    setPeopleSettled(false);
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     void insightsApi
-      .snapshot(range)
+      .snapshot()
       .then((s) => {
         if (!alive || !s) return;
         try {
@@ -177,7 +162,6 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
           today: localDay(),
           tz: tzArg(now - 760 * 86_400, now),
           inputs: `${TIME_MODEL_V}|${baseline}`,
-          range,
           focusActive: focusStore.active,
           knownInputs: inputs.current,
         });
@@ -198,12 +182,16 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
       .counts({ kind: "role", role: "inbox" }, -new Date().getTimezoneOffset())
       .then((c) => alive && setNeeds(c.needs))
       .catch(() => {});
+    // With "Who fills your inbox" off, only the counts come back (no name reaches the page).
+    const settle = setTimeout(() => alive && setPeopleSettled(true), CHAPTER_PEOPLE_WAIT_MS);
     void insightsApi
-      .people(localDay())
+      .people(localDay(), values["insights.people"] !== false)
       .then((p) => alive && setPeople(p))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => alive && setPeopleSettled(true));
     return () => {
       alive = false;
+      clearTimeout(settle);
       if (timer) clearTimeout(timer);
       void insightsApi.close().catch(() => {});
     };
@@ -216,32 +204,37 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
   const [tipGone, setTipGone] = useState<string[]>([]);
   const t1 = useMemo(() => (data ? timeCard(data, range, baseline, [...dismissed, ...tipGone]) : null), [data, range, baseline, dismissed, tipGone]);
   const map = useMemo(() => (data ? yearMap(data, levelOff ? "mail" : mapMode, fw) : null), [data, mapMode, fw, levelOff]);
-  const inbox = useMemo(() => (data ? inboxCard(data, range, (days) => projectionFor(days, data)) : null), [data, range]);
+  const inbox = useMemo(() => (data ? inboxCard(data, range, () => inboxProjection(data)) : null), [data, range]);
   const replies = useMemo(() => (data ? repliesCard(data, range) : null), [data, range]);
   const done = useMemo(() => (data ? doneCard(data, range) : null), [data, range]);
   // Card 4's typical reply time is fixed at 12 weeks: the profile never follows the range.
   const typical = useMemo(() => (data ? repliesCard(data, "month").typical : null), [data]);
   const live = useMemo(() => (data ? profile(data, people, typical) : null), [data, people, typical]);
-  const records = useMemo(() => (data ? mergeRecords(data.records, computeRecords(data), data.today) : {}), [data]);
+  const records = useMemo(() => (data ? mergeRecords(data.records, computeRecords(data, fw), data.today) : {}), [data, fw]);
   const life = data ? lifetimeDecisions(data) : 0;
   const recRows = useMemo(() => recordRows(records, range, today), [records, range, today]);
   const chapters = data?.chapters ?? [];
   const pages: ProfilePage[] = useMemo(() => [...chapters.map((c, i) => ({ kind: "chapter" as const, chapter: c, index: i })), { kind: "live" as const, index: chapters.length }], [chapters]);
   const pageIdx = page ?? pages.length - 1;
 
-  // A chapter when the lifetime count reaches its milestone (numbers and trait ids only).
+  // A chapter when the lifetime count reaches its milestone (numbers and trait ids only), once
+  // the people pass has answered (or waited too long), dated the day the milestone was reached.
+  // A milestone crossed while the page stayed closed past the next one is not made up later
+  // from today's numbers; chapters are numbered by milestone, so none renumbers.
   useEffect(() => {
-    if (!data || !live || !ready || levelOff) return;
+    if (!data || !live || !ready || levelOff || !peopleSettled) return;
     const ms = chapterMilestone(life);
     if (ms > 0 && !data.chapters.some((c) => c.decisions === ms)) {
+      const day = chapterDay(data, ms) ?? data.today;
+      const at = Math.floor(new Date(`${day}T12:00:00`).getTime() / 1000);
       void insightsApi
-        .note({ kind: "chapter", decisions: ms, json: live.numbers })
+        .note({ kind: "chapter", decisions: ms, json: live.numbers, at })
         .then((r) => {
-          if (r.chapterId !== null) setData((d) => (d ? { ...d, chapters: [...d.chapters, { id: r.chapterId!, at: Math.floor(Date.now() / 1000), decisions: ms, json: live.numbers, aiText: null, aiModel: null }] } : d));
+          if (r.chapterId !== null) setData((d) => (d ? { ...d, chapters: [...d.chapters, { id: r.chapterId!, at, decisions: ms, json: live.numbers, aiText: null, aiModel: null }] } : d));
         })
         .catch(() => {});
     }
-  }, [data, live, life, ready, levelOff]);
+  }, [data, live, life, ready, levelOff, peopleSettled]);
 
   const cardOrder: CardId[] = useMemo(() => {
     const o: CardId[] = [];
@@ -249,9 +242,10 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
     o.push("year");
     if (!levelOff) o.push("inbox");
     o.push("replies");
+    // Records beside Done for you (two half cards in one row), then the full-width profile.
     if (!levelOff && done && !done.hidden) o.push("done");
-    o.push("profile");
     if (!levelOff) o.push("records");
+    o.push("profile");
     return o;
   }, [levelOff, done]);
   const focused = cardOrder[Math.min(focusIdx, cardOrder.length - 1)];
@@ -326,7 +320,7 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
     if (!curPage?.chapter) return;
     setAi({ phase: "confirm", preview: null, error: null });
     void insightsApi
-      .ai("preview", curPage.chapter.id, curPage.chapter.json)
+      .ai("preview", curPage.chapter.id)
       .then((r) => setAi((a) => (a ? { ...a, preview: r.preview } : a)))
       .catch((e) => setAi((a) => (a ? { ...a, phase: "error", error: String((e as { message?: string })?.message ?? e) } : a)));
   };
@@ -340,7 +334,9 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
         setAi(null);
         setData((d) => (d ? { ...d, chapters: d.chapters.map((c) => (c.id === ch.id ? { ...c, aiText: r.text, aiModel: r.model } : c)) } : d));
       })
-      .catch(() => setAi((a) => (a ? { ...a, phase: "error", error: C.aiRejected } : a)));
+      // Only a reply with a number not in the payload is "rejected"; a network or key failure
+      // says so (the core's message).
+      .catch((e: { code?: string; message?: string }) => setAi((a) => (a ? { ...a, phase: "error", error: e?.code === "rejected" ? C.aiRejected : (e?.message ?? C.aiFailed) } : a)));
   };
   const removeAi = () => {
     const ch = curPage?.chapter;
@@ -572,6 +568,11 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
                       <span className="ins-sw ins-c--before" /> <span>{C.beforePeregrine}</span>
                     </>
                   )}
+                  {map.mode === "mail" && map.cells.some((c) => c.level === -3) && (
+                    <>
+                      <span className="ins-sw ins-c--notread" /> <span>{C.notRead}</span>
+                    </>
+                  )}
                 </div>
                 {map.empty ? <p className="ins-support">{C.emptyYear}</p> : map.below && <p className="ins-support ins-numline">{map.below}</p>}
               </Card>
@@ -589,6 +590,11 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
             {!levelOff && done && !done.hidden && (
               <Card id="done" label={C.doneLabel} focused={focused === "done"} ref={reg("done")} onFocusCard={focusCard("done")} onHow={() => setHow(how === "done" ? null : "done")} how={howFor("done", C.howDone)}>
                 <DoneBody d={done} />
+              </Card>
+            )}
+            {!levelOff && (
+              <Card id="records" label={C.recordsLabel} focused={focused === "records"} ref={reg("records")} onFocusCard={focusCard("records")} onHow={() => setHow(how === "records" ? null : "records")} how={howFor("records", C.howRecords)} className={done && !done.hidden ? undefined : "ins-span"}>
+                <RecordsBody rows={recRows} next={C.next(nextMilestone(life), nextMilestone(life) - life)} />
               </Card>
             )}
             {live && (
@@ -614,11 +620,6 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
                 />
               </Card>
             )}
-            {!levelOff && (
-              <Card id="records" label={C.recordsLabel} focused={focused === "records"} ref={reg("records")} onFocusCard={focusCard("records")} onHow={() => setHow(how === "records" ? null : "records")} how={howFor("records", C.howRecords)}>
-                <RecordsBody rows={recRows} next={C.next(nextMilestone(life), nextMilestone(life) - life)} />
-              </Card>
-            )}
           </div>
         )}
         <footer className="ins-foot ins-muted">
@@ -630,6 +631,6 @@ export default function InsightsView({ open = true, active }: { open?: boolean; 
       </div>
     </div>
   );
-}
+});
 
 export { duration };

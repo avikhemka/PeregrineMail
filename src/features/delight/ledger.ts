@@ -12,7 +12,7 @@ import { DECISION_KINDS, handled, saved, type CountLike, type Saved } from "./ti
 
 export type Kind = "done" | "trash" | "spam" | "moved" | "muted" | "snoozed" | "thinking" | "replied" | "skipped";
 /** Counted by Peregrine itself at a confirmed send or on a timer (docs/insights.md §5.1). */
-export type AutoKind = "words_sent" | "chip_sent" | "chip_words" | "fix_fact" | "fix_unsupported" | "fix_style" | "fix_promise" | "summary_shown" | "summary_msgs";
+export type AutoKind = "words_sent" | "words_replied" | "chip_sent" | "chip_words" | "fix_fact" | "fix_unsupported" | "fix_style" | "fix_promise" | "summary_shown" | "summary_msgs";
 export type Surface = "focus" | "list" | "thread" | "compose";
 export type Via = "key" | "click" | "bulk" | "auto";
 

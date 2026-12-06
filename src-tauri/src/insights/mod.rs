@@ -26,7 +26,7 @@ use tauri::State;
 
 use crate::appdb::AppDb;
 use crate::appdb::activity::{ActivityRange, day_str, parse_day};
-use crate::appdb::insights::{Chapter, MAIL_DAYS_KEPT, MAIL_HW_VERSION, MailDay, MailHw, Records};
+use crate::appdb::insights::{Chapter, MAIL_DAYS_KEPT, MAIL_HW_VERSION, MailDay, MailHw, Records, marks_changed};
 use crate::db::Db;
 use crate::splits::SplitEngine;
 use crate::state::AppState;
@@ -46,8 +46,8 @@ pub struct Insights {
     /// Focus is running: the first read waits.
     paused: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
-    /// The people lists for (data version, local day).
-    people: Mutex<Option<(i64, String, people::People)>>,
+    /// The people lists for (data version, local day, names shown).
+    people: Mutex<Option<(i64, String, bool, people::People)>>,
 }
 
 /// Everything the page computes from. Daily rows only: the UI works the cards out.
@@ -76,7 +76,6 @@ pub struct RefreshArgs {
     pub tz: Tz,
     /// The UI's part of the snapshot inputs (TIME_MODEL_V, baseline).
     pub inputs: String,
-    pub range: String,
     #[serde(default)]
     pub focus_active: bool,
     /// Skip the work when the stored snapshot's inputs match.
@@ -119,6 +118,17 @@ pub fn incremental(db: &AppDb, r: &Reader, tz: &Tz, today: i64, now: i64) -> any
         hw = MailHw { version: MAIL_HW_VERSION, tz: tz.name.clone(), ..Default::default() };
     }
     let (from, to) = incremental_span(&hw, today);
+    // Older mail that arrived since the last look (an account still in its initial sync when
+    // the history was read, a new account): read the history again, newest first. The days
+    // already stored stay on screen until each is replaced.
+    let seen = if hw.cutoff > 0 { Some(r.marks(hw.cutoff)?) } else { None };
+    if hw.back_to.is_some()
+        && let Some(m) = &seen
+        && marks_changed(&hw.marks, m)
+    {
+        hw.back_to = Some(day_str(from));
+        hw.done = false;
+    }
     for d in r.days(tz, from, to)? {
         db.mail_day_put(&d, now)?;
     }
@@ -126,6 +136,13 @@ pub fn incremental(db: &AppDb, r: &Reader, tz: &Tz, today: i64, now: i64) -> any
     if hw.back_to.is_none() {
         hw.back_to = Some(day_str(from));
     }
+    // From here on everything at or after `from` is re-read by this pass.
+    let cutoff = tz.day_start(from);
+    hw.marks = match seen {
+        Some(m) if cutoff == hw.cutoff => m,
+        _ => r.marks(cutoff)?,
+    };
+    hw.cutoff = cutoff;
     db.insight_state_set("mail_hw", &hw)?;
     db.mail_day_prune(&day_str(today))?;
     Ok(hw)
@@ -134,10 +151,11 @@ pub fn incremental(db: &AppDb, r: &Reader, tz: &Tz, today: i64, now: i64) -> any
 /// One slice of the first read: days going back from `back_to`, for at most `budget`. Returns
 /// the state after it (done once the window's first day is read).
 pub fn backfill_slice(db: &AppDb, r: &Reader, tz: &Tz, today: i64, budget: Duration, now: i64) -> anyhow::Result<MailHw> {
-    let mut hw: MailHw = db.insight_state_get("mail_hw")?.unwrap_or_default();
+    let hw: MailHw = db.insight_state_get("mail_hw")?.unwrap_or_default();
     let floor = today - MAIL_DAYS_KEPT + 1;
     let t0 = Instant::now();
-    let mut back = hw.back_to.as_deref().and_then(parse_day).unwrap_or(today + 1);
+    let start = hw.back_to.clone();
+    let mut back = start.as_deref().and_then(parse_day).unwrap_or(today + 1);
     while back > floor && t0.elapsed() < budget {
         let d = back - 1;
         for row in r.days(tz, d, d)? {
@@ -145,13 +163,30 @@ pub fn backfill_slice(db: &AppDb, r: &Reader, tz: &Tz, today: i64, budget: Durat
         }
         back = d;
     }
-    hw.back_to = Some(day_str(back));
-    hw.done = back <= floor;
-    db.insight_state_set("mail_hw", &hw)?;
-    Ok(hw)
+    // Only this slice's own fields, on the state as it is now: the incremental pass may have
+    // moved the marks, or sent the read back to the start (late sync), meanwhile.
+    let mut cur: MailHw = db.insight_state_get("mail_hw")?.unwrap_or_default();
+    if cur.back_to != start {
+        return Ok(cur);
+    }
+    cur.back_to = Some(day_str(back));
+    cur.done = back <= floor;
+    db.insight_state_set("mail_hw", &cur)?;
+    Ok(cur)
 }
 
+/// The setting that turns the page off (and deletes what it derived).
+pub const ENABLED_KEY: &str = "insights.enabled";
+
 impl Insights {
+    /// `insights.enabled` turned off: the first read stops, the people lists go, and every
+    /// derived table is emptied (the ledger stays: it is D&F's).
+    pub fn disable(&self, db: &AppDb) -> anyhow::Result<()> {
+        self.cancel.store(true, Ordering::SeqCst);
+        *self.people.lock() = None;
+        Ok(db.insights_delete_derived()?)
+    }
+
     /// Start the first read in the background, unless it runs or is done.
     fn start_backfill(&self, db: Arc<Db>, appdb: Arc<AppDb>, me: Vec<String>, tz: Tz, today: i64) {
         if self.running.swap(true, Ordering::SeqCst) {
@@ -213,15 +248,35 @@ pub fn gather(db: &AppDb, today: &str) -> anyhow::Result<InsightsData> {
     })
 }
 
+/// Whether to write the snapshot now: always once the first read is done, else at most every
+/// `SNAPSHOT_EVERY_SECS`.
+pub fn snapshot_due(db: &AppDb, done: bool, now: i64) -> anyhow::Result<bool> {
+    if done {
+        return Ok(true);
+    }
+    let at: Option<i64> = db.read(|c| {
+        use rusqlite::OptionalExtension;
+        Ok(c.query_row("SELECT computed_at FROM insight_snapshot WHERE key = ?1", [SNAPSHOT_KEY], |r| r.get(0)).optional()?)
+    })?;
+    Ok(at.is_none_or(|a| now - a >= SNAPSHOT_EVERY_SECS))
+}
+
 // ---- commands -----------------------------------------------------------------------------
 
-/// `insights_snapshot`: the last computed page for this range (else the newest of any range),
-/// painted in the same frame as the open.
+/// The one snapshot key: the page's data is the same whatever the range (a range switch is
+/// pure TypeScript), so one copy is kept. Older builds wrote `page:<range>`.
+pub const SNAPSHOT_KEY: &str = "page";
+/// While the first read runs (the page refreshes every 1.5 s), the snapshot is rewritten at
+/// most this often; its end writes it at once.
+pub const SNAPSHOT_EVERY_SECS: i64 = 15;
+
+/// `insights_snapshot`: the last computed page (else the newest an older build left), painted
+/// in the same frame as the open. `range` is accepted and ignored (older UIs pass it).
 #[tauri::command]
-pub fn insights_snapshot(splits: State<'_, Arc<SplitEngine>>, range: String) -> CmdResult<Option<Snapshot>> {
+pub fn insights_snapshot(splits: State<'_, Arc<SplitEngine>>, range: Option<String>) -> CmdResult<Option<Snapshot>> {
+    let _ = range;
     let db = splits.appdb();
-    let key = format!("page:{range}");
-    let got = match db.insight_snapshot_get(&key).map_err(internal)? {
+    let got = match db.insight_snapshot_get(SNAPSHOT_KEY).map_err(internal)? {
         Some(x) => Some(x),
         None => db
             .read(|c| {
@@ -244,7 +299,6 @@ pub async fn insights_refresh(state: State<'_, AppState>, splits: State<'_, Arc<
         let today = parse_day(&args.today).ok_or_else(|| anyhow::anyhow!("bad day"))?;
         ins.cancel.store(false, Ordering::SeqCst);
         ins.paused.store(args.focus_active, Ordering::SeqCst);
-        appdb.activity_rollup_seed()?;
         let me = splits.me_now();
         let mut hw: MailHw = appdb.insight_state_get("mail_hw")?.unwrap_or_default();
         // The mail pass, on its own read-only connection (list and reader queries never queue
@@ -263,8 +317,14 @@ pub async fn insights_refresh(state: State<'_, AppState>, splits: State<'_, Arc<
             return Ok(Refreshed { data: None, inputs });
         }
         let data = gather(appdb, &args.today)?;
-        let json = serde_json::to_string(&data)?;
-        appdb.insight_snapshot_put(&format!("page:{}", args.range), &json, &inputs, crate::appdb::now_unix())?;
+        let now = crate::appdb::now_unix();
+        if snapshot_due(appdb, hw.done, now)? {
+            appdb.insight_snapshot_put(SNAPSHOT_KEY, &serde_json::to_string(&data)?, &inputs, now)?;
+            appdb.write(|tx| {
+                tx.execute("DELETE FROM insight_snapshot WHERE key LIKE 'page:%'", [])?;
+                Ok(())
+            })?;
+        }
         Ok(Refreshed { data: Some(data), inputs })
     })
     .await
@@ -282,6 +342,13 @@ pub fn insights_close(ins: State<'_, Arc<Insights>>) {
 #[serde(rename_all = "camelCase")]
 pub struct PeopleArgs {
     pub today: String,
+    /// `insights.people`: false returns the counts only (no address or name leaves Rust).
+    #[serde(default = "yes")]
+    pub names: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// `insights_people`: who fills your inbox and who you write to (in memory only).
@@ -292,17 +359,18 @@ pub async fn insights_people(state: State<'_, AppState>, splits: State<'_, Arc<S
     let ins = ins.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Option<people::People>> {
         let dv = db.data_version()?.unwrap_or(0);
-        if let Some((v, d, p)) = ins.people.lock().as_ref()
+        if let Some((v, d, n, p)) = ins.people.lock().as_ref()
             && *v == dv
             && *d == args.today
+            && *n == args.names
         {
             return Ok(Some(p.clone()));
         }
         let Some(conn) = db.open_dedicated()? else { return Ok(None) };
         let r = Reader::new(&conn, &splits.me_now())?;
         let split_of = |ids: &HashSet<String>| splits.splits_of(&db, ids).unwrap_or_default();
-        let p = people::compute(&r, crate::appdb::now_unix(), &split_of)?;
-        *ins.people.lock() = Some((dv, args.today.clone(), p.clone()));
+        let p = people::compute(&r, crate::appdb::now_unix(), &split_of, args.names)?;
+        *ins.people.lock() = Some((dv, args.today.clone(), args.names, p.clone()));
         Ok(Some(p))
     })
     .await
@@ -318,7 +386,13 @@ pub enum Note {
     #[serde(rename_all = "camelCase")]
     Records { records: Records, today: String },
     #[serde(rename_all = "camelCase")]
-    Chapter { decisions: i64, json: serde_json::Value },
+    Chapter {
+        decisions: i64,
+        json: serde_json::Value,
+        /// When the milestone was reached (unix seconds; not in the future). Default: now.
+        #[serde(default)]
+        at: Option<i64>,
+    },
     #[serde(rename_all = "camelCase")]
     Tip { id: String },
     #[serde(rename_all = "camelCase")]
@@ -339,9 +413,11 @@ pub fn apply_note(db: &AppDb, note: Note) -> anyhow::Result<NoteResult> {
     let mut out = NoteResult::default();
     match note {
         Note::Records { records, today } => out.records = Some(db.insight_records_merge(&records, &today)?),
-        Note::Chapter { decisions, json } => {
+        Note::Chapter { decisions, json, at } => {
             if decisions > 0 && crate::ai::insights::numbers_only(&json) {
-                out.chapter_id = Some(db.insight_chapter_add(decisions, &json, crate::appdb::now_unix())?);
+                let now = crate::appdb::now_unix();
+                let at = at.filter(|&t| t > 0 && t <= now + 86_400).unwrap_or(now);
+                out.chapter_id = Some(db.insight_chapter_add(decisions, &json, at)?);
             }
         }
         Note::Tip { id } => {
@@ -409,8 +485,6 @@ pub struct AiArgs {
     /// preview | send | remove
     pub action: String,
     pub chapter_id: i64,
-    #[serde(default)]
-    pub payload: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -427,7 +501,11 @@ pub struct AiResult {
 pub async fn insights_ai(ai: State<'_, Arc<crate::ai::AiService>>, splits: State<'_, Arc<SplitEngine>>, args: AiArgs) -> CmdResult<AiResult> {
     let db = splits.appdb();
     match args.action.as_str() {
-        "preview" => Ok(AiResult { preview: Some(ai.insights_preview(&args.payload)?), ..Default::default() }),
+        "preview" => {
+            // The stored chapter, as `send` will use it (what the UI passed is ignored).
+            let ch = db.insight_chapter(args.chapter_id).map_err(internal)?.ok_or_else(|| CmdError::new("not-found", "chapter"))?;
+            Ok(AiResult { preview: Some(ai.insights_preview(&ch.json)?), ..Default::default() })
+        }
         "remove" => {
             db.insight_chapter_set_ai(args.chapter_id, None, None).map_err(internal)?;
             Ok(AiResult::default())

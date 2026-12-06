@@ -118,12 +118,40 @@ export function ActionRow({ action, stale = false }: { action: AiSummaryAction; 
 /** `keysActive` false: a shell modal is open over the conversation, ⇧S must not start a summary
  *  behind it (the card itself stays as it is). */
 export const SUMMARY_SHOWN_MS = 1500;
-const summariesShown = new Set<string>();
-/** Count a summary seen (once per thread per local day). */
+/** Today's counted summaries, kept across a relaunch (localStorage, today only, as short hashes:
+ *  no thread id is stored). */
+const SHOWN_KEY = "pg.summaryShown";
+const SHOWN_MAX = 2000;
+let shown: { day: string; h: Set<number> } | null = null;
+function shownToday(day: string): Set<number> {
+  if (shown?.day === day) return shown.h;
+  let h = new Set<number>();
+  try {
+    const v = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? "null") as { day?: string; h?: number[] } | null;
+    if (v?.day === day && Array.isArray(v.h)) h = new Set(v.h);
+  } catch {
+    /* none kept */
+  }
+  shown = { day, h };
+  return h;
+}
+function hash(s: string): number {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 0x01000193);
+  return x >>> 0;
+}
+/** Count a summary seen (once per thread per local day, a relaunch included). */
 export function noteSummaryShown(threadId: string, messages: number): boolean {
-  const key = `${localDay()}|${threadId}`;
-  if (summariesShown.has(key)) return false;
-  summariesShown.add(key);
+  const day = localDay();
+  const set = shownToday(day);
+  const k = hash(threadId);
+  if (set.has(k)) return false;
+  if (set.size < SHOWN_MAX) set.add(k);
+  try {
+    localStorage.setItem(SHOWN_KEY, JSON.stringify({ day, h: [...set] }));
+  } catch {
+    /* counted for this run only */
+  }
   ledger.recordAuto("summary_shown", "thread", 1);
   ledger.recordAuto("summary_msgs", "thread", messages);
   return true;

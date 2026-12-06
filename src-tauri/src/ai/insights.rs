@@ -73,6 +73,48 @@ pub fn text_numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What is sent for a chapter: its numbers made display-ready, so the reply can write them as a
+/// person would and still pass `check_output` ("10 am to 11 am" from an hour of 10, hours from
+/// a reply time in seconds, "26 of the last 30 days"). Numbers and ids only, like the chapter.
+pub fn send_payload(chapter: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    let Some(o) = chapter.as_object() else { return Value::Object(out) };
+    let h12 = |h: i64| {
+        let x = h.rem_euclid(24);
+        (if x % 12 == 0 { 12 } else { x % 12 }, if x < 12 { "am" } else { "pm" })
+    };
+    for (k, v) in o {
+        match k.as_str() {
+            "writeHour" => {
+                if let Some(h) = v.as_i64() {
+                    let ((a, ap), (b, bp)) = (h12(h), h12(h + 1));
+                    out.insert("writeFrom".into(), a.into());
+                    out.insert("writeFromPart".into(), ap.into());
+                    out.insert("writeTo".into(), b.into());
+                    out.insert("writeToPart".into(), bp.into());
+                }
+            }
+            "trait_quick" => {
+                if let Some(secs) = v.as_f64() {
+                    if secs < 3600.0 {
+                        out.insert("trait_quick_minutes".into(), ((secs / 60.0).floor() as i64).into());
+                    } else {
+                        out.insert("trait_quick_hours".into(), ((secs / 3600.0).floor() as i64).into());
+                    }
+                }
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if o.contains_key("trait_steady") {
+        out.insert("steadyOfDays".into(), 30.into());
+    }
+    out.insert("windowDays".into(), 90.into());
+    Value::Object(out)
+}
+
 /// The output is kept only when every number in it is in the payload, it has no emoji and no
 /// exclamation mark, and it is at most `MAX_WORDS` words.
 pub fn check_output(text: &str, payload: &Value) -> bool {
@@ -102,6 +144,8 @@ pub struct WriteupPreview {
     pub provider: Provider,
     pub model: String,
     pub est_cost_usd: Option<f64>,
+    /// Exactly what `send` sends for this chapter (`send_payload`).
+    pub payload: Value,
 }
 
 impl AiService {
@@ -111,10 +155,11 @@ impl AiService {
         Ok((p, m))
     }
 
-    pub fn insights_preview(&self, payload: &Value) -> CmdResult<WriteupPreview> {
-        if !numbers_only(payload) {
+    pub fn insights_preview(&self, chapter: &Value) -> CmdResult<WriteupPreview> {
+        if !numbers_only(chapter) {
             return Err(err("bad-payload", "Only numbers can be sent."));
         }
+        let payload = &send_payload(chapter);
         let (p, model) = self.writeup_model()?;
         let prompt: usize = messages(payload).iter().map(|m| context::estimate_tokens(&m.content)).sum();
         let u = AiUsage { prompt_tokens: prompt as u64, completion_tokens: 200, total_tokens: prompt as u64 + 200, ..Default::default() };
@@ -123,14 +168,15 @@ impl AiService {
             Provider::Anthropic => None,
         };
         let (cost, _) = spend::cost(p, &model, &u, info.as_ref());
-        Ok(WriteupPreview { provider: p, model, est_cost_usd: cost })
+        Ok(WriteupPreview { provider: p, model, est_cost_usd: cost, payload: payload.clone() })
     }
 
     /// One request; the text and the model, or an error (the card stays as it was).
-    pub async fn insights_writeup(&self, payload: &Value) -> CmdResult<(String, String)> {
-        if !numbers_only(payload) {
+    pub async fn insights_writeup(&self, chapter: &Value) -> CmdResult<(String, String)> {
+        if !numbers_only(chapter) {
             return Err(err("bad-payload", "Only numbers can be sent."));
         }
+        let payload = &send_payload(chapter);
         let (p, model) = self.writeup_model()?;
         let key = self.key(p)?.ok_or_else(|| err("no-key", "Add an AI key in Settings first."))?;
         let msgs = messages(payload);
@@ -205,5 +251,15 @@ mod tests {
         assert!(!check_output("You receive 36 a day!", &p), "no exclamation marks");
         assert!(!check_output(&"word ".repeat(121), &p), "at most 120 words");
         assert!(!check_output("", &p));
+    }
+
+    #[test]
+    fn send_payload_is_display_ready_and_still_numbers_only() {
+        let ch = json!({"writeHour": 10, "trait_quick": 5400, "traits": ["quick", "steady"], "trait_steady": 26, "recvPerDay": 36});
+        let p = send_payload(&ch);
+        assert!(numbers_only(&p));
+        assert!(check_output("You write most between 10 am and 11 am, answer within about 1 hour, and were active 26 of the last 30 days over 90 days.", &p));
+        assert!(!check_output("You write most at 10.", &json!({"writeHour": 9})), "the stored hour itself is not sent");
+        assert_eq!(send_payload(&json!({"writeHour": 23}))["writeTo"], 12);
     }
 }

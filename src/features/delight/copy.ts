@@ -151,14 +151,15 @@ export function hourName(h: number): string {
   return `${t} ${x < 12 ? "am" : "pm"}`;
 }
 
-/** A typical reply time, always approximate (the median is interpolated inside a bucket): to 5
- *  minutes under an hour, to the hour under a day, else to half a day. */
+/** A typical reply time, always approximate (the median is interpolated inside a bucket) and
+ *  rounded down (docs/insights.md §0.2): to 5 minutes under an hour, to the hour under a day,
+ *  else to half a day. */
 export function replyTime(secs: number): string {
   const min = secs / 60;
-  if (min < 60) return `~${Math.max(5, Math.round(min / 5) * 5)} min`;
+  if (min < 60) return `~${Math.max(5, Math.floor(min / 5) * 5)} min`;
   const h = secs / 3600;
-  if (h < 24) return `~${Math.max(1, Math.round(h))} h`;
-  const half = Math.round((h / 24) * 2) / 2;
+  if (h < 24) return `~${Math.max(1, Math.floor(h))} h`;
+  const half = Math.max(1, Math.floor((h / 24) * 2) / 2);
   return `~${half % 1 ? half.toFixed(1) : half} ${half === 1 ? "day" : "days"}`;
 }
 
@@ -172,7 +173,7 @@ export const insights = {
   counting: "Counting…",
   footer: "Counted on this Mac from your mail and what you do in Peregrine. Nothing is sent anywhere unless you ask for an AI write-up, and then only the numbers shown.",
   levelOff: "Progress counting is off. Turn it on in Settings › Reading.",
-  ranges: { week: "Week", month: "Month", year: "Year", all: "All" } as Record<string, string>,
+  ranges: { week: "7 days", month: "30 days", year: "12 months", all: "All" } as Record<string, string>,
 
   // Card 1
   timeLabel: "Time bought back",
@@ -182,7 +183,7 @@ export const insights = {
   keyShare: (pct: number) => `${Math.round(pct)}% from the keyboard`,
   months: (thisMonth: string, lastMonth: string) => `This month ${thisMonth} · last month ${lastMonth}`,
   workingDays: (k: number) => (k === 1 ? "About 1 working day" : `About ${n(k)} working days`),
-  inboxEquivalence: (day: string, inbox: number) => `You’ve decided more conversations than your whole inbox held on ${day} (${n(inbox)}).`,
+  inboxEquivalence: (day: string, inbox: number) => `Since ${day} you’ve made more decisions than your inbox held that day (${n(inbox)}).`,
   tip: (verb: string, k: number) => `You ${verb.replace("{n}", pl(k, "conversation"))} with the mouse.`,
   tipKey: "does it from the keyboard.",
   tipGotIt: "Got it",
@@ -200,11 +201,13 @@ export const insights = {
   activeOf: (k: number, of: number) => `Active ${k} of the last ${of} days`,
   caughtUpOf: (k: number, of: number) => `Caught up ${k} of the last ${of}`,
   zeroDays: (k: number) => (k === 1 ? "Inbox zero on 1 day" : `Inbox zero on ${n(k)} days`),
-  beforePeregrine: "Before Peregrine",
+  beforePeregrine: "Before counting began",
+  notRead: "Not read yet",
   readHandled: (day: string, decided: number, replied: number, focusMin: number, caughtUp: boolean) =>
     [weekdayDay(day), `${n(decided)} decided`, `${n(replied)} replied`, focusMin > 0 ? `Focus ${n(focusMin)} min` : null, caughtUp ? "caught up" : null].filter(Boolean).join(" · "),
   readMail: (day: string, recv: number, sent: number) => `${weekdayDay(day)} · ${n(recv)} received · ${n(sent)} sent`,
-  readBefore: (day: string) => `${weekdayDay(day)} · Before Peregrine`,
+  readBefore: (day: string) => `${weekdayDay(day)} · before counting began`,
+  readNotRead: (day: string) => `${weekdayDay(day)} · not read yet`,
   emptyYear: "Each day you use Peregrine fills a square.",
   less: "Less",
   more: "More",
@@ -226,12 +229,13 @@ export const insights = {
   backlogGone: (day: string) => `Backlog gone · ${shortDay(day)}`,
   zeroDaysMain: (k: number) => pl(k, "day"),
   sampledOnly: "Your inbox count is sampled while Peregrine is open. The line starts tomorrow.",
+  sampledOnlyZero: "Your inbox count is sampled while Peregrine is open. Days at zero show here from tomorrow.",
 
   // Card 4
   repliesLabel: "Replies",
   typicalReply: "typical reply",
   withinDay: (pct: number) => `${Math.round(pct)}% within a day`,
-  beforeAfter: (before: string, after: string) => `Before Peregrine ${before} · last 4 weeks ${after}`,
+  beforeAfter: (day: string, before: string, after: string) => `Before ${day} ${before} · last 4 weeks ${after}`,
   emptyReplies: "Reply times appear after you’ve answered a few people.",
   wordsWritten: (k: number) => `${n(k)} words`,
   wordsTail: "written in Peregrine",
@@ -243,6 +247,7 @@ export const insights = {
   doneLabel: "Done for you",
   chips: (sent: number, words: number) => `${n(sent)} ${sent === 1 ? "reply" : "replies"} started from a chip · ${n(words)} of its words you kept`,
   caught: (total: number, parts: string[]) => `Peregrine caught ${n(total)} ${total === 1 ? "thing" : "things"} before ${total === 1 ? "it" : "they"} went out${parts.length ? `: ${parts.join(", ")}` : ""}.`,
+  flagged: (k: number) => `It flagged ${n(k)} new ${k === 1 ? "promise" : "promises"} in what you sent.`,
   caughtFact: (k: number) => `${n(k)} ${k === 1 ? "fact" : "facts"} corrected to match the thread`,
   caughtUnsupported: (k: number) => `${n(k)} ${k === 1 ? "detail" : "details"} that weren’t in the thread`,
   caughtPromise: (k: number) => `${n(k)} new ${k === 1 ? "promise" : "promises"} flagged`,
@@ -276,6 +281,7 @@ export const insights = {
   aiCancel: "Cancel",
   aiCost: (provider: string, cost: string) => `To ${provider}. Estimated cost ${cost}.`,
   aiRejected: "The write-up used a number that isn’t yours, so it wasn’t kept.",
+  aiFailed: "The write-up didn’t come back. Nothing was changed.",
 
   // Card 7
   recordsLabel: "Records",
@@ -286,6 +292,7 @@ export const insights = {
   recFirstZero: "First inbox zero",
   recBacklogGone: "Backlog gone",
   recFastestWeek: "Fastest reply week",
+  weekOf: (day: string) => `week of ${day}`,
   recMilestone: (k: number) => `${n(k)}${k % 100 === 11 || k % 100 === 12 || k % 100 === 13 ? "th" : (["th", "st", "nd", "rd"][k % 10] ?? "th")} decision`,
   next: (k: number, left: number) => `Next: ${n(k)} decisions · ${n(left)} to go`,
   newMark: "new",
@@ -295,17 +302,17 @@ export const insights = {
   // How we count (per card)
   howYear: "Decisions and replies per day, counted on this Mac. Mail is what you received and sent. Shades are quartiles of your own active days.",
   howInbox: "Your unified inbox, sampled at most once a minute while Peregrine runs. Backlog = last received more than 7 days ago. Waiting on you uses the same rule as Focus.",
-  howReplies: "A reply is your message answering a person’s message in the same conversation. Follow-ups and replies to automated mail aren’t counted. Times are grouped into ranges, so the typical time is approximate. Words are your own part of what you sent from Peregrine; 250 words to a page, 90,000 to a book.",
-  howDone: "Counted when a reply is actually sent. Kept words are the chip’s words still in what you sent. Caught means the checker’s change was still there when you sent. Not counted as time bought back: writing and reading time have no honest local measure.",
+  howReplies: "A reply is your message answering a person’s message in the same conversation. Follow-ups and replies to automated mail aren’t counted. Times are grouped into ranges, so the typical time is approximate. “Before” is the 90 days before Peregrine started counting on this Mac (it counts replies sent from any app). Words are your own part of what you sent from Peregrine; 250 words to a page, 90,000 to a book.",
+  howDone: "Counted when a reply is actually sent. Kept words are the chip’s words still in what you sent. Caught means the checker’s change was still there when you sent; a rewrite counts only when what you sent is closer to it than to the draft. Flagged promises are counted apart: they went out as written. Not counted as time bought back: writing and reading time have no honest local measure.",
   howProfile: [
-    "Messages a day: the middle day of the last 90 days with mail, from 14 days of mail.",
+    "Messages a day: what arrived over the last 90 days, divided by the days with mail, from 14 days of mail. Card 3 uses the same rule over its range.",
     "Senders: the fewest senders that bring half of what you received in 90 days (at most 20), shown from 30%.",
     "Attachments: the share of received messages with a file, shown from 40%.",
     "Writing hour: the hour you send most in, from 30 sent messages.",
     "How you handle it: from 300 decisions in the last 90 days, the three strongest of your own numbers.",
     "Computed from your mail on this Mac. Names are shown here only and are never saved.",
   ],
-  howRecords: "Your own bests since you started. They don’t reset.",
+  howRecords: "Your own bests since Peregrine started counting. Reply weeks are calendar weeks from then. They don’t reset.",
   allInsights: "All insights",
   openInsights: "Open Insights",
 };

@@ -44,6 +44,8 @@ pub async fn settings_set(
     app: tauri::AppHandle,
     s: State<'_, Arc<Settings>>,
     state: State<'_, AppState>,
+    splits: State<'_, Arc<crate::splits::SplitEngine>>,
+    ins: State<'_, Arc<crate::insights::Insights>>,
     key: String,
     value: Value,
 ) -> CmdResult<Value> {
@@ -62,6 +64,15 @@ pub async fn settings_set(
         // ACC-7: the engine reads the window at launch; restart the running ones (no-op
         // when the value did not change).
         state.engine.apply_body_window(&crate::engine::process::body_window_env(Some(&out)));
+    }
+    // docs/insights.md §5.5: Insights off deletes what it derived, however the setting was
+    // turned off (Settings, the palette).
+    if key == crate::insights::ENABLED_KEY && out == Value::Bool(false) {
+        let (ins, db) = (ins.inner().clone(), splits.appdb_arc());
+        tauri::async_runtime::spawn_blocking(move || ins.disable(&db))
+            .await
+            .map_err(|e| CmdError::new("internal", e.to_string()))?
+            .map_err(|e| CmdError::new("internal", e.to_string()))?;
     }
     // NAV-7: the Dock badge follows notify.enabled / notify.splits.
     {
