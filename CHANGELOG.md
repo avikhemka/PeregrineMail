@@ -5,6 +5,11 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## 0.3.1 — 6 Dec 2026
+
+### Fixed
+- Previewing an attachment with `Space` no longer crashes macOS's Quick Look helper. For now it opens the file in its own app (Preview for PDFs and images); a built-in Quick Look panel is next. (#35)
+
 ## 0.3.0 — 6 Dec 2026
 
 Getting through email should feel like a breeze. Focus now walks your mail in an order that makes sense, every finish line feels like one, and the new Insights page (`G` `Y`) shows the time Peregrine has bought back for you.

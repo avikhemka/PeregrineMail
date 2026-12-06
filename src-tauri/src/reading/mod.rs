@@ -831,7 +831,10 @@ impl Reading {
         if self.preview_token.lock().as_deref() != Some(token.as_str()) {
             return Ok(false); // cancelled while downloading
         }
-        if !cfg!(target_os = "macos") {
+        // `qlmanage` launched from the app crashes on macOS 27 for images (MediaAnalysis), PDFs and
+        // media (Movie.qldisplay / AVKit): open the file in its own app until the in-process
+        // Quick Look panel replaces it.
+        if !cfg!(target_os = "macos") || !QLMANAGE_ENABLED {
             tauri_plugin_opener::open_path(&paths[0], None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
             return Ok(false);
         }
@@ -1095,3 +1098,6 @@ fn archive_thread(db: &Db, engine: &Supervisor, aid: &str, thread_id: &str) {
         }
     }
 }
+
+/// `qlmanage -p` from the app crashes on macOS 27 (owner's crash reports, 6 Dec 2026): off.
+const QLMANAGE_ENABLED: bool = false;
