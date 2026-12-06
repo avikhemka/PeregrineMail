@@ -222,6 +222,13 @@ impl Db {
         Ok(Some(conn))
     }
 
+    /// A read-only connection of its own (not from the pool): a long background read (Insights'
+    /// mail pass) never makes list and reader queries wait for a pooled one. `None` when the DB
+    /// isn't ready.
+    pub fn open_dedicated(&self) -> Result<Option<Connection>> {
+        self.open()
+    }
+
     /// Run `f` with a pooled read-only connection. `Ok(None)` when the DB isn't ready.
     pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<Option<R>> {
         let conn = match self.pool.lock().pop() {

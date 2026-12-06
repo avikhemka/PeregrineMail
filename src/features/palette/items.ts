@@ -54,6 +54,7 @@ const ALIASES: Record<string, string> = {
   "nav.back": "close escape",
   "ai.ask": "question answer ai search",
   "composer.signature": "sign-off footer",
+  "go.insights": "stats progress time saved",
 };
 
 /** Commands the palette never lists (opening itself). */

@@ -81,6 +81,8 @@ import { copy as dcopy, reward as dreward } from "../features/delight/copy";
 import { saved as dsaved } from "../features/delight/timeModel";
 import { openPopover, usePopover } from "../features/delight/popovers";
 import { WeekPopover } from "../features/delight/WeekPopover";
+import { insightsStore, useInsightsOpen } from "../features/insights/store";
+import { NEW_FROM } from "../features/splits/SplitEditor";
 import { HowWeCount } from "../features/delight/HowWeCount";
 import { InboxChip } from "../features/delight/InboxChip";
 import { ZeroState } from "../features/delight/ZeroState";
@@ -96,6 +98,8 @@ const AddAccount = lazyPreload(() => import("../features/onboarding").then((m) =
 const SplitEditor = lazyPreload(() => import("../features/splits/SplitEditor").then((m) => m.SplitEditor));
 const AiAsk = lazyPreload(() => import("../features/ai/AiAsk").then((m) => m.AiAsk));
 const SettingsPanel = lazyPreload(() => import("../features/settings/SettingsPanel").then((m) => m.SettingsPanel));
+// Insights (docs/insights.md §6): its own chunk, never in the boot bundle.
+const InsightsView = lazyPreload(() => import("../features/insights/InsightsView").then((m) => m.default));
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
  *  `origin` is the view the action was taken in (default: the one on screen); `silent`: no
@@ -1134,6 +1138,8 @@ export function Shell() {
       // Activity: a reply counts at the actual send (one undone in the window never does).
       onReleased: () => {
         if (req.threadId) ledger.record("replied", sentFrom, sentVia, [req.threadId]);
+        // Insights: the words of his own part of what was sent (docs/insights.md §5.1).
+        if (req.ownWords) ledger.recordAuto("words_sent", "compose", req.ownWords);
         req.onReleased?.();
       },
     });
@@ -1235,7 +1241,14 @@ export function Shell() {
   // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
   // reach the list behind its scrim.
   const passwordPrompt = useReauthAny()?.phase === "password";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt || delightPop !== null;
+  // A dialog over everything. Insights (docs/insights.md §1) is a view in the main sheet that
+  // owns its keys: list keys are inert under it (modal), but G keys, ? and ⌘K still work.
+  const overlay = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt || delightPop !== null;
+  const insightsOpen = useInsightsOpen();
+  // Mounted on the first open, then kept (hidden): Esc paints the view under it at once.
+  const [insightsMounted, setInsightsMounted] = useState(false);
+  if (insightsOpen && !insightsMounted) setInsightsMounted(true);
+  const modal = overlay || insightsOpen;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   // Search submitted (↵ left the field) but its results are not on screen yet: the list still
@@ -1270,16 +1283,20 @@ export function Shell() {
     setAdding(false);
     return true;
   }, adding);
-  const go = (role: Role) => () => setView({ kind: "role", role });
+  const go = (role: Role) => () => {
+    insightsStore.hide();
+    setView({ kind: "role", role });
+  };
   // G-sequences switch the view: never underneath a modal (Settings keeps focus on a button, so
   // the keys reach the keymap). The palette's "Go to …" runs after the palette has closed.
-  useCommand("go.inbox", go("inbox"), !modal);
-  useCommand("go.starred", go("starred"), !modal);
-  useCommand("go.sent", go("sent"), !modal);
-  useCommand("go.drafts", go("drafts"), !modal);
-  useCommand("go.all", go("all"), !modal);
-  useCommand("go.trash", go("trash"), !modal);
-  useCommand("go.spam", go("spam"), !modal);
+  // Over Insights any G key leaves it for that view.
+  useCommand("go.inbox", go("inbox"), !overlay);
+  useCommand("go.starred", go("starred"), !overlay);
+  useCommand("go.sent", go("sent"), !overlay);
+  useCommand("go.drafts", go("drafts"), !overlay);
+  useCommand("go.all", go("all"), !overlay);
+  useCommand("go.trash", go("trash"), !overlay);
+  useCommand("go.spam", go("spam"), !overlay);
   // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
   // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
   const reauthAccount = (a: AccountLive) => {
@@ -1302,7 +1319,7 @@ export function Shell() {
   useCommand("help.shortcuts", () => {
     setSheet(new Set(keymap.definitions().map((d) => d.id).filter((id) => keymap.isLive(id))));
     return true;
-  }, !modal);
+  }, !overlay);
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   /** Open Settings on a section (`null`: the last one visited this session), or on a row. */
   const openSettings = (s: SectionId | null, row?: string) => () => {
@@ -1513,15 +1530,16 @@ export function Shell() {
     }
     return withTargets((t) => t.length && setSnoozePick(t));
   }, listKeys);
-  useCommand("go.snoozed", go("snoozed"), !modal);
+  useCommand("go.snoozed", go("snoozed"), !overlay);
   const goScheduled = () => {
+    insightsStore.hide();
     if (focusStore.active) focusStore.exit();
     setOpenId(null);
     setChecked(new Map());
     setPanel("scheduled");
     return true;
   };
-  useCommand("go.scheduled", goScheduled, !modal);
+  useCommand("go.scheduled", goScheduled, !overlay);
   // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
   // whatever is open (it is not a key), so it calls the handler, not the gated command.
   const outbox = useOutboxAttention(goScheduled);
@@ -1744,7 +1762,7 @@ export function Shell() {
     noteUserRemoval();
     if (inboxLike) leaveList(t, "thinking");
   };
-  useCommand("go.thinkLater", go("thinklater"), !modal);
+  useCommand("go.thinkLater", go("thinklater"), !overlay);
 
   // The pile changed (a park, an un-park, Rust's answer, a conversation coming back): the inbox
   // views and the pile view requery (Rust leaves parked ones out; an undo brings one back).
@@ -1818,7 +1836,40 @@ export function Shell() {
     if (i >= 0) setSel({ index: i, id: last });
     return true;
   };
-  useCommand("focus.toggle", () => (focusStore.active ? exitFocus() : startFocus()), !modal && !composer);
+  useCommand("focus.toggle", () => {
+    insightsStore.hide();
+    return focusStore.active ? exitFocus() : startFocus();
+  }, !overlay && !composer);
+  // Insights (docs/insights.md §1): G Y opens it over the current view (list, thread, split,
+  // search, Think later, Snoozed, Scheduled, Drafts, the sidebar, Focus's end card) and leaves
+  // it again. Inert inside a Focus walk (a conversation on screen), in the composer and under
+  // every dialog. The view under it stays as it was (selection, scroll), so leaving needs no
+  // request.
+  const insightsOn = settingValues["insights.enabled"] !== false;
+  useEffect(() => keymap.setAvailability("go.insights", () => getSetting("insights.enabled") !== false), []);
+  useCommand("go.insights", () => {
+    insightsStore.toggle();
+    return true;
+  }, insightsOn && !overlay && !composer && !(focusOn && !!openId));
+  useEffect(() => {
+    if (!insightsOpen) return;
+    // Opened from the palette, Your week or Settings: those close.
+    setPalette(false);
+    setSettings(false);
+    setSheet(null);
+  }, [insightsOpen]);
+  useEffect(() => {
+    if (!insightsOn) insightsStore.hide();
+  }, [insightsOn]);
+  // Insights' "Make a split" on a sender: Edit splits with a From rule for that address.
+  useEffect(() => {
+    const onNew = (e: Event) => {
+      const from = (e as CustomEvent<{ from?: string }>).detail?.from;
+      if (from) setSplitEditor(`${NEW_FROM}${from}`);
+    };
+    window.addEventListener("pg:new-split-from", onNew);
+    return () => window.removeEventListener("pg:new-split-from", onNew);
+  }, []);
   // Esc leaves focus (layers opened on top, the composer, a summary card, the find bar, close
   // first: their handlers are newer).
   useCommand("nav.back", exitFocus, focusOn && !modal);
@@ -2118,6 +2169,7 @@ export function Shell() {
         ))}
         {focus && openId && !composer && <FocusKeys inPile={isThinkLaterView(focus.view)} />}
 
+        {insightsMounted && <InsightsView open={insightsOpen} active={insightsOpen && !overlay} />}
         {composer && (
           <Composer
             key={composer.key}

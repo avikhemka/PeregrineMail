@@ -25,8 +25,17 @@ const dayOffset = (day: string, k: number) => {
   return localDay(d);
 };
 
-export function installDelightMock(d: Deps): void {
+/** What Insights' mock reads from the same ledger (src/features/insights/mockInsights.ts). */
+export interface DelightMockHandle {
+  range: (from: string, to: string) => { counts: CountRow[]; days: DayRow[]; start: { day: string; inbox: number } | null; rollup: { kind: string; surface: string; via: string; n: number; firstDay: string }[] };
+  bump: (b: ActivityBump, sample: { inbox: number; backlog: number } | null) => void;
+  setStart: (s: { day: string; inbox: number } | null) => void;
+  clear: () => void;
+}
+
+export function installDelightMock(d: Deps): DelightMockHandle {
   const counts = new Map<string, CountRow>();
+  const rollup = new Map<string, { kind: string; surface: string; via: string; n: number; firstDay: string }>();
   const days = new Map<string, DayRow>();
   let start: { day: string; inbox: number } | null = null;
   let sampledAt = 0;
@@ -42,8 +51,15 @@ export function installDelightMock(d: Deps): void {
     for (const c of b.counts) {
       const k = `${b.day}|${c.kind}|${c.surface}|${c.via}`;
       const cur = counts.get(k) ?? { day: b.day, kind: c.kind, surface: c.surface, via: c.via, n: 0 };
+      const old = cur.n;
       cur.n = Math.max(0, cur.n + c.n);
       counts.set(k, cur);
+      // The lifetime rollup takes the delta the day's row took (docs/insights.md §5.2).
+      const rk = `${c.kind}|${c.surface}|${c.via}`;
+      const r = rollup.get(rk) ?? { kind: c.kind, surface: c.surface, via: c.via, n: 0, firstDay: b.day };
+      r.n = Math.max(0, r.n + (cur.n - old));
+      if (b.day < r.firstDay) r.firstDay = b.day;
+      rollup.set(rk, r);
     }
     const x = b.daily;
     if (x.focusSessions || x.focusMs || x.caughtUp || x.zeros || sample) {
@@ -111,10 +127,27 @@ export function installDelightMock(d: Deps): void {
     return out;
   });
 
-  d.register("activity_clear", async () => {
+  const clear = () => {
     counts.clear();
     days.clear();
+    rollup.clear();
     start = null;
+  };
+  d.register("activity_clear", async () => {
+    clear();
     return null;
   });
+  return {
+    range: (from, to) => ({
+      counts: [...counts.values()].filter((r) => r.day >= from && r.day <= to && r.n > 0).sort((a, b) => (a.day < b.day ? -1 : 1)).map((r) => ({ ...r })),
+      days: [...days.values()].filter((r) => r.day >= from && r.day <= to).sort((a, b) => (a.day < b.day ? -1 : 1)).map((r) => ({ ...r })),
+      start,
+      rollup: [...rollup.values()].filter((r) => r.n > 0).map((r) => ({ ...r })),
+    }),
+    bump,
+    setStart: (s) => {
+      start = s;
+    },
+    clear,
+  };
 }

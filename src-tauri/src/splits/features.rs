@@ -21,6 +21,22 @@ use crate::db::queries::Snapshot;
 
 pub const NONE: u32 = u32::MAX;
 
+/// Automated mail, the one rule splits' "mailing list" condition and Insights' "from a person"
+/// share (docs/insights.md §5.3), so the two can never disagree: a list or precedence header
+/// (List-Unsubscribe, List-Id, Precedence), an "X via Y" sender name, or a bulk / no-reply
+/// sender address.
+pub fn is_automated(list_header: bool, list_name: bool, any_bulk_sender: bool) -> bool {
+    list_header || list_name || any_bulk_sender
+}
+
+/// One message from a person: none of [`is_automated`]'s signs. `from` is the sender address
+/// (any case), `name` its display name.
+pub fn classify_message(from: &str, name: Option<&str>, list_header: bool) -> bool {
+    let a = from.trim().to_ascii_lowercase();
+    let list_name = name.is_some_and(|n| n.to_ascii_lowercase().contains(" via "));
+    !is_automated(list_header, list_name, is_bulk_address(&a))
+}
+
 /// FxHash-style hasher: the per-refresh id lookups (31k on the 100k fixture) are a visible
 /// part of the warm path with SipHash.
 #[derive(Default, Clone, Copy)]

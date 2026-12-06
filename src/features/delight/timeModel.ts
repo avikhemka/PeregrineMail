@@ -19,6 +19,10 @@ export interface CountLike {
 /** Decision kinds (not a reply or a skip). */
 export const DECISION_KINDS = new Set(["done", "trash", "spam", "moved", "muted", "snoozed", "thinking"]);
 
+/** The only kinds that can earn time or clicks (docs/insights.md §5.1): a whitelist, so no kind
+ *  added later (words, chips, summaries) can inflate the estimate. */
+export const TIME_KINDS: ReadonlySet<string> = new Set([...DECISION_KINDS, "replied", "skipped"]);
+
 export interface ModelRow {
   id: string;
   event: string;
@@ -51,7 +55,7 @@ export interface Saved {
 
 /** Seconds and clicks saved by one count row. */
 function one(c: CountLike, baseline: Baseline): Saved {
-  if (c.via !== "key" || c.n <= 0) return { secs: 0, clicks: 0 };
+  if (c.via !== "key" || c.n <= 0 || !TIME_KINDS.has(c.kind)) return { secs: 0, clicks: 0 };
   if (baseline === "shortcuts") return { secs: DECISION_KINDS.has(c.kind) ? SHORTCUT_WAIT * c.n : 0, clicks: 0 };
   let s = 0;
   let k = 0;

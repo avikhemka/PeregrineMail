@@ -507,6 +507,12 @@ export const FOCUS_COMMANDS: CommandDef[] = [
   { id: "progress.open", title: "Show your week", group: "Navigate" },
 ];
 
+/** Insights (docs/insights.md §1): the one keymap command; every other key there is the view's
+ *  own (src/features/insights/InsightsView.tsx). `g y` was free in every context. */
+export const INSIGHTS_COMMANDS: CommandDef[] = [
+  { id: "go.insights", title: "Insights", keys: ["g y"], group: "Go to" },
+];
+
 /** The app-wide keymap instance. */
 export const keymap = new Keymap();
 for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
@@ -517,6 +523,7 @@ for (const c of M6_COMMANDS) keymap.define(c);
 for (const c of LAYOUT_COMMANDS) keymap.define(c);
 for (const c of CHIP_COMMANDS) keymap.define(c);
 for (const c of FOCUS_COMMANDS) keymap.define(c);
+for (const c of INSIGHTS_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {

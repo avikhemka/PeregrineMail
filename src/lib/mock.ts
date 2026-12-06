@@ -63,6 +63,7 @@ import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
 import { installFocusMock, shapeForFocus } from "../features/focus/mockFocus";
 import { installDelightMock } from "../features/delight/mockDelight";
+import { installInsightsMock } from "../features/insights/mockInsights";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
 import type { ContactSuggestion } from "./contacts";
@@ -2061,7 +2062,7 @@ registerMockCommand("app_quit", async () => null);
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email) });
 
 // ── Activity counts (src/features/delight/mockDelight.ts; ?activity=week seeds a week) ──
-installDelightMock({
+const delightMock = installDelightMock({
   register: registerMockCommand,
   inbox: () => {
     const inbox = threadsFor({ kind: "role", role: "inbox" });
@@ -2069,6 +2070,14 @@ installDelightMock({
     return { inbox: inbox.length, backlog: inbox.filter((t) => t.row.lastMessageAt < cut).length };
   },
   params,
+});
+
+// ── Insights (src/features/insights/mockInsights.ts; ?insights=rich | empty) ──
+installInsightsMock({
+  register: registerMockCommand,
+  ledger: delightMock,
+  params,
+  inbox: () => ({ inbox: threadsFor({ kind: "role", role: "inbox" }).length, backlog: 0 }),
 });
 
 // ── Focus mode and Think later (src/features/focus/mockFocus.ts; ?pile=N parks N at start) ──

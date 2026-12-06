@@ -1,6 +1,10 @@
 # Insights
 
-Status: design, not built. No code exists yet.
+Status: built (branch `insights`, unreleased). Owner's decisions on §12: `G Y` with no sidebar
+row, no current streak (the rolling window plus a Best run record), no percentile (Records).
+Where the build differs: "Received share by split" counts received mail whose conversation is in
+the inbox now (split membership is kept for the inbox only); the AI write-up uses the
+Summarise job's model and is logged under `ai_usage.kind = insights`.
 
 Insights is one page you open on some days, not every day. It shows the long view of what
 `docs/delight-and-focus.md` (called **D&F** here) already counts: time bought back, what you

@@ -292,7 +292,42 @@ CREATE TABLE IF NOT EXISTS activity_day (
   backlog_close INTEGER,
   updated_at INTEGER NOT NULL);
 "#,
+    // 11: Insights (docs/insights.md §5.2-5.4): the lifetime rollup of the activity counts,
+    // mail history per local day (derived, rebuildable; no ids, addresses, subjects or
+    // accounts), the last computed page, chapters (numbers and trait ids only) and state.
+    // Idempotent (`IF NOT EXISTS`).
+    r#"
+CREATE TABLE IF NOT EXISTS activity_rollup (
+  kind TEXT NOT NULL, surface TEXT NOT NULL, via TEXT NOT NULL,
+  n INTEGER NOT NULL, first_day TEXT NOT NULL,
+  PRIMARY KEY (kind, surface, via));
+CREATE TABLE IF NOT EXISTS mail_day (
+  day TEXT PRIMARY KEY,
+  recv INTEGER NOT NULL, recv_person INTEGER NOT NULL, recv_attach INTEGER NOT NULL,
+  sent INTEGER NOT NULL,
+  replies INTEGER NOT NULL,
+  reply_hist TEXT NOT NULL,
+  sent_hours TEXT NOT NULL,
+  updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS insight_snapshot (
+  key TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  inputs TEXT NOT NULL,
+  computed_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS insight_chapter (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, decisions INTEGER NOT NULL,
+  json TEXT NOT NULL, ai_text TEXT, ai_model TEXT);
+CREATE TABLE IF NOT EXISTS insight_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
 ];
+
+/// Run the Insights migration again (tests: it is idempotent and repairs a missing table).
+#[cfg(test)]
+pub(crate) fn run_insights_again(tx: &rusqlite::Transaction) -> Result<()> {
+    let i = MIGRATIONS.iter().position(|m| m.contains("insight_snapshot")).expect("insights migration");
+    run_idempotent(tx, MIGRATIONS[i], false)?;
+    Ok(())
+}
 
 /// Run the activity migration again (tests: it is idempotent).
 #[cfg(test)]
@@ -449,7 +484,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["activity_count", "activity_day", "ai_cache", "ai_usage", "ai_usage_rollup", "chip_event", "contact_card", "drafts", "edit_lesson", "follow_ups", "from_rules", "identities", "org_edge", "outbox", "reply_fact", "reply_pair", "reply_pair_fts", "reply_pair_fts_config", "reply_pair_fts_data", "reply_pair_fts_docsize", "reply_pair_fts_idx", "reply_state", "settings", "signatures", "snoozes", "splits", "undo_history"]
+            ["activity_count", "activity_day", "activity_rollup", "ai_cache", "ai_usage", "ai_usage_rollup", "chip_event", "contact_card", "drafts", "edit_lesson", "follow_ups", "from_rules", "identities", "insight_chapter", "insight_snapshot", "insight_state", "mail_day", "org_edge", "outbox", "reply_fact", "reply_pair", "reply_pair_fts", "reply_pair_fts_config", "reply_pair_fts_data", "reply_pair_fts_docsize", "reply_pair_fts_idx", "reply_state", "settings", "signatures", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db

@@ -16,11 +16,19 @@ pub const ACTIVITY_START_KEY: &str = "activity.start";
 /// Days kept.
 pub const RETENTION_DAYS: i64 = 400;
 
-pub const KINDS: &[&str] = &["done", "trash", "spam", "moved", "muted", "snoozed", "thinking", "replied", "skipped"];
+pub const KINDS: &[&str] = &[
+    "done", "trash", "spam", "moved", "muted", "snoozed", "thinking", "replied", "skipped",
+    // docs/insights.md §5.1: counted at a confirmed send or on a timer, always `via = auto`.
+    "words_sent", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs",
+];
+/// Kinds Insights adds (§5.1): never a decision, never time; recorded with `via = auto`.
+pub const AUTO_KINDS: &[&str] = &["words_sent", "chip_sent", "chip_words", "fix_fact", "fix_unsupported", "fix_style", "fix_promise", "summary_shown", "summary_msgs"];
 /// Kinds that are a decision on a conversation (not a reply or a skip).
 pub const DECISIONS: &[&str] = &["done", "trash", "spam", "moved", "muted", "snoozed", "thinking"];
-pub const SURFACES: &[&str] = &["focus", "list", "thread"];
-pub const VIAS: &[&str] = &["key", "click", "bulk"];
+pub const SURFACES: &[&str] = &["focus", "list", "thread", "compose"];
+/// `auto`: counted by Peregrine itself (a send, a summary on screen), never by a key or click,
+/// so it can never enter the keyboard share (docs/insights.md §5.1).
+pub const VIAS: &[&str] = &["key", "click", "bulk", "auto"];
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +127,29 @@ pub struct Pace7 {
     pub active_days: u32,
 }
 
+/// One lifetime total (docs/insights.md §5.2): survives the 400-day prune.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RollupRow {
+    pub kind: String,
+    pub surface: String,
+    pub via: String,
+    pub n: i64,
+    pub first_day: String,
+}
+
+/// `activity_range`: per-day counts, the daily rows, the baseline and the lifetime rollup.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityRange {
+    pub from: String,
+    pub to: String,
+    pub counts: Vec<CountRow>,
+    pub days: Vec<DayRow>,
+    pub start: Option<ActivityStart>,
+    pub rollup: Vec<RollupRow>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivitySummary {
@@ -187,11 +218,25 @@ impl AppDb {
                 if c.n == 0 || !KINDS.contains(&c.kind.as_str()) || !SURFACES.contains(&c.surface.as_str()) || !VIAS.contains(&c.via.as_str()) {
                     continue;
                 }
+                // The delta the day's row actually takes (it clamps at 0), so the lifetime rollup
+                // always equals the sum of the daily rows (docs/insights.md §5.2).
+                let old: i64 = tx
+                    .query_row("SELECT n FROM activity_count WHERE day = ?1 AND kind = ?2 AND surface = ?3 AND via = ?4", params![day, c.kind, c.surface, c.via], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or(0);
+                let applied = (old + c.n).max(0) - old;
                 tx.execute(
                     "INSERT INTO activity_count (day, kind, surface, via, n) VALUES (?1, ?2, ?3, ?4, MAX(0, ?5))
                      ON CONFLICT(day, kind, surface, via) DO UPDATE SET n = MAX(0, n + ?5)",
                     params![day, c.kind, c.surface, c.via, c.n],
                 )?;
+                if applied != 0 {
+                    tx.execute(
+                        "INSERT INTO activity_rollup (kind, surface, via, n, first_day) VALUES (?1, ?2, ?3, MAX(0, ?4), ?5)
+                         ON CONFLICT(kind, surface, via) DO UPDATE SET n = MAX(0, n + ?4), first_day = MIN(first_day, ?5)",
+                        params![c.kind, c.surface, c.via, applied, day],
+                    )?;
+                }
             }
             let d = &b.daily;
             let touch = d.focus_sessions != 0 || d.focus_ms != 0 || d.caught_up || d.zeros != 0 || sample.is_some();
@@ -227,25 +272,8 @@ impl AppDb {
         let from = day_str(t - days.clamp(1, RETENTION_DAYS) + 1);
         self.read(|c| {
             let mut out = ActivitySummary { today: today.clone(), ..Default::default() };
-            let mut st = c.prepare_cached("SELECT day, kind, surface, via, n FROM activity_count WHERE day >= ?1 AND day <= ?2 AND n > 0 ORDER BY day")?;
-            let rows = st.query_map(params![from, today], |r| Ok(CountRow { day: r.get(0)?, kind: r.get(1)?, surface: r.get(2)?, via: r.get(3)?, n: r.get(4)? }))?;
-            out.counts = rows.collect::<rusqlite::Result<_>>()?;
-            let day_row = |r: &rusqlite::Row| -> rusqlite::Result<DayRow> {
-                Ok(DayRow {
-                    day: r.get(0)?,
-                    focus_sessions: r.get(1)?,
-                    focus_ms: r.get(2)?,
-                    caught_up: r.get::<_, i64>(3)? != 0,
-                    zeros: r.get(4)?,
-                    inbox_open: r.get(5)?,
-                    inbox_low: r.get(6)?,
-                    inbox_close: r.get(7)?,
-                    backlog_close: r.get(8)?,
-                })
-            };
-            const COLS: &str = "day, focus_sessions, focus_ms, caught_up, zeros, inbox_open, inbox_low, inbox_close, backlog_close";
-            let mut st = c.prepare_cached(&format!("SELECT {COLS} FROM activity_day WHERE day >= ?1 AND day <= ?2 ORDER BY day"))?;
-            out.days = st.query_map(params![from, today], day_row)?.collect::<rusqlite::Result<_>>()?;
+            out.counts = read_counts(c, &from, &today)?;
+            out.days = read_days(c, &from, &today)?;
             let week_from = day_str(t - 6);
             out.caught_up_days7 = out.days.iter().filter(|d| d.day >= week_from && d.caught_up).count() as u32;
             // Lowest since: the latest earlier day at or below today's low.
@@ -259,10 +287,7 @@ impl AppDb {
                     )
                     .optional()?;
             }
-            out.start = c
-                .query_row("SELECT value_json FROM settings WHERE key = ?1", [ACTIVITY_START_KEY], |r| r.get::<_, String>(0))
-                .optional()?
-                .and_then(|s| serde_json::from_str(&s).ok());
+            out.start = read_start(c)?;
             // Pace over active days of the last 7.
             let mut per_day: std::collections::BTreeMap<&str, i64> = Default::default();
             for r in out.counts.iter().filter(|r| r.day >= week_from && DECISIONS.contains(&r.kind.as_str())) {
@@ -280,15 +305,67 @@ impl AppDb {
         })
     }
 
-    /// "Clear activity history": both tables and the baseline.
+    /// `activity_range` (docs/insights.md §5.1): per-day counts and daily rows for
+    /// `from..=to` (local 'YYYY-MM-DD', at most the retention), the baseline and the lifetime
+    /// rollup. The same queries as `activity_summary`.
+    pub fn activity_range(&self, from: &str, to: &str) -> Result<ActivityRange> {
+        let (Some(f), Some(t)) = (parse_day(from), parse_day(to)) else { return Ok(ActivityRange::default()) };
+        let f = f.max(t - RETENTION_DAYS);
+        let (from, to) = (day_str(f), day_str(t));
+        self.read(|c| {
+            let mut st = c.prepare_cached("SELECT kind, surface, via, n, first_day FROM activity_rollup WHERE n > 0 ORDER BY kind, surface, via")?;
+            let rollup = st
+                .query_map([], |r| Ok(RollupRow { kind: r.get(0)?, surface: r.get(1)?, via: r.get(2)?, n: r.get(3)?, first_day: r.get(4)? }))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(ActivityRange { counts: read_counts(c, &from, &to)?, days: read_days(c, &from, &to)?, start: read_start(c)?, rollup, from, to })
+        })
+    }
+
+    /// "Clear activity history": both tables and the baseline, and what Insights built from
+    /// them (the lifetime rollup, snapshots, chapters and records; docs/insights.md §5.5).
     pub fn activity_clear(&self) -> Result<()> {
         self.write(|tx| {
             tx.execute("DELETE FROM activity_count", [])?;
             tx.execute("DELETE FROM activity_day", [])?;
+            tx.execute("DELETE FROM activity_rollup", [])?;
+            tx.execute("DELETE FROM insight_snapshot", [])?;
+            tx.execute("DELETE FROM insight_chapter", [])?;
+            tx.execute("DELETE FROM insight_state WHERE key IN ('records', 'off_ranges', 'off_since', 'recap_week')", [])?;
             tx.execute("DELETE FROM settings WHERE key = ?1", [ACTIVITY_START_KEY])?;
             Ok(())
         })
     }
+}
+
+fn read_counts(c: &rusqlite::Connection, from: &str, to: &str) -> Result<Vec<CountRow>> {
+    let mut st = c.prepare_cached("SELECT day, kind, surface, via, n FROM activity_count WHERE day >= ?1 AND day <= ?2 AND n > 0 ORDER BY day")?;
+    let rows = st.query_map(params![from, to], |r| Ok(CountRow { day: r.get(0)?, kind: r.get(1)?, surface: r.get(2)?, via: r.get(3)?, n: r.get(4)? }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_days(c: &rusqlite::Connection, from: &str, to: &str) -> Result<Vec<DayRow>> {
+    const COLS: &str = "day, focus_sessions, focus_ms, caught_up, zeros, inbox_open, inbox_low, inbox_close, backlog_close";
+    let mut st = c.prepare_cached(&format!("SELECT {COLS} FROM activity_day WHERE day >= ?1 AND day <= ?2 ORDER BY day"))?;
+    let rows = st.query_map(params![from, to], |r| {
+        Ok(DayRow {
+            day: r.get(0)?,
+            focus_sessions: r.get(1)?,
+            focus_ms: r.get(2)?,
+            caught_up: r.get::<_, i64>(3)? != 0,
+            zeros: r.get(4)?,
+            inbox_open: r.get(5)?,
+            inbox_low: r.get(6)?,
+            inbox_close: r.get(7)?,
+            backlog_close: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_start(c: &rusqlite::Connection) -> Result<Option<ActivityStart>> {
+    Ok(c.query_row("SELECT value_json FROM settings WHERE key = ?1", [ACTIVITY_START_KEY], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|s| serde_json::from_str(&s).ok()))
 }
 
 #[cfg(test)]

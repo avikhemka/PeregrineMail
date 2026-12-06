@@ -17,6 +17,7 @@ pub mod auto;
 pub mod client;
 pub mod commands;
 pub mod context;
+pub mod insights;
 pub mod jobs;
 pub mod lang;
 pub mod prompts;

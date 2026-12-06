@@ -11,6 +11,8 @@
 // the first frame. A summary being written keeps going when the conversation closes
 // (summaryRuns.ts): it is stored once finished, and the card re-attaches when it opens again.
 
+import { ledger } from "../delight/ledger";
+import { localDay } from "../delight/api";
 import { useEffect, useRef, useState } from "react";
 import { api, type AiCachedSummary, type AiSummaryAction, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
@@ -115,6 +117,18 @@ export function ActionRow({ action, stale = false }: { action: AiSummaryAction; 
 
 /** `keysActive` false: a shell modal is open over the conversation, ⇧S must not start a summary
  *  behind it (the card itself stays as it is). */
+export const SUMMARY_SHOWN_MS = 1500;
+const summariesShown = new Set<string>();
+/** Count a summary seen (once per thread per local day). */
+export function noteSummaryShown(threadId: string, messages: number): boolean {
+  const key = `${localDay()}|${threadId}`;
+  if (summariesShown.has(key)) return false;
+  summariesShown.add(key);
+  ledger.recordAuto("summary_shown", "thread", 1);
+  ledger.recordAuto("summary_msgs", "thread", messages);
+  return true;
+}
+
 export function AiSummary({ threadId, detail, keysActive = true }: { threadId: string; detail: ThreadDetail | undefined; keysActive?: boolean }) {
   const status = useAiStatus();
   const { values } = useSettings();
@@ -234,6 +248,15 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   const takesEsc = shown && (summoned || st.k === "loading" || st.k === "checking" || st.k === "error");
   useEffect(() => (takesEsc ? markSummaryCard() : undefined), [takesEsc]);
   useCommand("nav.back", () => (summaryTakesEsc() ? dismiss() : false), takesEsc);
+
+  // Insights (docs/insights.md §5.1): a summary on screen 1.5 s or more counts, once per thread
+  // per day; a timer, never a key handler.
+  const shownMsgs = usable && st.k === "done" ? st.messageCount : 0;
+  useEffect(() => {
+    if (!shownMsgs) return;
+    const t = setTimeout(() => noteSummaryShown(threadId, shownMsgs), SUMMARY_SHOWN_MS);
+    return () => clearTimeout(t);
+  }, [threadId, shownMsgs]);
 
   if (!usable || st.k === "hidden") return null;
 

@@ -62,6 +62,17 @@ docs/m1-design.md "Focus mode and Think later". Not run against real accounts; t
 still counts parked unread conversations. `focus.order` is in Settings › Reading › Focus mode and
 in the focus bar.
 
+**Insights (owner request, 6 Dec 2026, branch `insights`, unreleased; spec docs/insights.md).**
+`G Y` (palette "Insights", Your week's last row, Settings › Reading › Progress and celebration)
+opens a page over the main sheet: time bought back (with a keyboard tip), your year (Handled or
+Mail map), your inbox going down, reply time before and since Peregrine and words written, done
+for you (chips, caught fixes, summaries), your mail and how you handle it (chapters every 2,500
+decisions, people lists in memory only, optional numbers-only AI write-up), and records that never
+go down. Ledger: new `auto` kinds (words, chips, fixes, summaries) that never earn time, a
+lifetime `activity_rollup`; `mail_day` read from the mail DB on its own read-only connection
+(incremental, then a sliced first read back 24 months). Nothing runs at launch or on a key path.
+Mock: `?insights=rich` (seasoned) and `?insights=empty` (day 0). Not run against real accounts.
+
 **Delight and Focus (owner request, 6 Dec 2026, branch `delight-focus`, unreleased; spec
 docs/delight-and-focus.md).** Smart in Focus is routing, not a score: sections fixed at the
 session's start (Needs you, New today, This week, then the backlog month by month; people first,

@@ -12,6 +12,8 @@
 //
 // Pure helpers first (tested without a DOM where possible), then the composer hook.
 
+import { ledger, type AutoKind } from "../delight/ledger";
+import { keptWords } from "../insights/kept";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { api, type AiChipSource, type AiEdit, type AiFlag, type AiReplyDraftArgs, type AiVerify, type AiVerifyEvent, type Participant } from "../../lib/api";
 import { chordFromEvent, isImeKey } from "../../lib/keys";
@@ -26,6 +28,31 @@ import { benchAfterPaint, benchPush } from "./bench";
 import { keymap } from "../../lib/keys";
 
 /** What a picked chip hands the composer (pickChip.ts). */
+export interface AppliedFix {
+  kind: AiFlag["kind"];
+  /** The text it replaced ("" for a whole rewrite). */
+  text: string;
+  /** What went in ("" = deleted; null = filled by hand). */
+  fix: string | null;
+}
+
+/** What a sent chip reply adds to Insights' counts: the reply, the chip's words kept (token LCS,
+ *  deleted words not counted), and the checker's fixes still in the sent text by kind; a new
+ *  promise still flagged at send counts as flagged. A fix reverted before sending counts nothing. */
+export function chipCounts(draft: string, sent: string, applied: readonly AppliedFix[], flags: readonly AiFlag[]): Record<string, number> {
+  const out: Record<string, number> = { chip_sent: 1, chip_words: keptWords(draft, sent), fix_fact: 0, fix_unsupported: 0, fix_style: 0, fix_promise: 0 };
+  const kindOf = (k: AiFlag["kind"]): string | null =>
+    k === "contradicted" ? "fix_fact" : k === "unsupported" || k === "placeholder" ? "fix_unsupported" : k === "phrase" || k === "tone" || k === "language" ? "fix_style" : k === "commitment" ? "fix_promise" : null;
+  for (const a of applied) {
+    const key = kindOf(a.kind);
+    if (!key) continue;
+    const kept = a.fix ? sent.includes(a.fix) : a.text ? !sent.includes(a.text) : true;
+    if (kept) out[key]++;
+  }
+  for (const f of flags) if (f.kind === "commitment" && f.text && sent.includes(f.text)) out.fix_promise++;
+  return out;
+}
+
 export interface ChipComposeInit {
   threadId: string;
   accountId: string;
@@ -375,6 +402,8 @@ interface Session {
   selected: Spot | null;
   /** Before a silent fix / rewrite (⌘Z puts it back). */
   preFix: string | null;
+  /** Fixes put in (silently or with ⌥↵): Insights counts those still in the sent text. */
+  applied: AppliedFix[];
   fixed: number;
   inserted: string;
   error: string | null;
@@ -384,7 +413,7 @@ interface Session {
 
 export function useChipDraft(init: ChipComposeInit | undefined, kind: string, threadId: string | undefined, deps: ChipDraftDeps, guard: MutableRefObject<ChipDraftGuard | null>): ChipDraftView {
   const active = !!init && !init.aiBar;
-  const S = useRef<Session>({ removed: null, armedLater: false, phase: init?.reopened ? "reopened" : init?.body != null ? (init.source === "local" ? "local" : "checked") : "ghost", run: null, requestId: null, verify: init?.verify ?? null, extra: [], landed: false, touched: false, armed: false, selected: null, preFix: null, fixed: 0, inserted: "", error: null, model: null, greeting: null });
+  const S = useRef<Session>({ removed: null, armedLater: false, phase: init?.reopened ? "reopened" : init?.body != null ? (init.source === "local" ? "local" : "checked") : "ghost", run: null, requestId: null, verify: init?.verify ?? null, extra: [], landed: false, touched: false, armed: false, selected: null, preFix: null, applied: [], fixed: 0, inserted: "", error: null, model: null, greeting: null });
   const [view, setView] = useState<ChipDraftView>(IDLE);
   const depsRef = useRef(deps);
   depsRef.current = deps;
@@ -630,6 +659,8 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
         if (next !== text) {
           s.preFix = before;
           s.fixed += e.rewrite !== null ? 1 : applyEditsText(text, e.edits).applied.length;
+          if (e.rewrite !== null) s.applied.push({ kind: "phrase", text: "", fix: "" });
+          else for (const x of e.edits) s.applied.push({ kind: "contradicted", text: x.find, fix: x.replace });
           r.innerHTML = textToParagraphs(next);
           save();
         }
@@ -768,6 +799,7 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
     if (!sel?.rangeCount || sel.toString() !== sp.text) return;
     if (sp.flag.fix) document.execCommand("insertText", false, sp.flag.fix);
     else document.execCommand("delete");
+    s.applied.push({ kind: sp.flag.kind, text: sp.text, fix: sp.flag.fix });
     s.verify = s.verify ? { ...s.verify, flags: s.verify.flags.filter((f) => f !== sp.flag) } : s.verify;
     s.extra = s.extra.filter((f) => f !== sp.flag);
     s.selected = null;
@@ -828,10 +860,15 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
       const root = el();
       const sentText = root ? ownTextMap(root).text.trim() : "";
       const event = { kind: "sent" as const, accountId: init.accountId, threadId: init.threadId, version: init.version, chipId: init.chipId, draftText: s.inserted, sentText, msPickToSend: Math.round(performance.now() - init.pickedAt) };
+      const counted = chipCounts(s.inserted, sentText, s.applied, s.verify?.flags ?? []);
       if (e.set) keepDraft(tid, init.chipId, null);
       return {
         // Counted only once the send is final: an undone send reopens the draft and sends again.
-        released: () => void api.aiReplyFeedback(event).catch(() => {}),
+        released: () => {
+          void api.aiReplyFeedback(event).catch(() => {});
+          // Insights (docs/insights.md §3 card 5): counted once the send is final.
+          for (const [k, n] of Object.entries(counted)) if (n > 0) ledger.recordAuto(k as AutoKind, "compose", n);
+        },
         undone,
         reopen: s.phase === "removed" ? undefined : { ...init, body: null, verify: s.verify, reopened: true },
       };

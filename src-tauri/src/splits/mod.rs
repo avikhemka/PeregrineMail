@@ -194,6 +194,15 @@ impl SplitEngine {
         &self.appdb
     }
 
+    pub fn appdb_arc(&self) -> Arc<AppDb> {
+        self.appdb.clone()
+    }
+
+    /// The user's addresses now (accounts and identities).
+    pub fn me_now(&self) -> Vec<String> {
+        (self.me)()
+    }
+
     /// SPL-6: replace the AI classifications (thread id → category id or `"none"`). Returns
     /// false (and changes nothing) when they are the same as before.
     pub fn set_ai_labels(&self, by_thread: HashMap<String, String>) -> bool {

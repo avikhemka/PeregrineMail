@@ -275,6 +275,10 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef { key: "delight.level", doc: "Progress and celebration: full, quiet (no motion, no messages) or off (nothing shown or recorded beyond navigation).", default: || json!("full"), validate: |v| one_of(v, &["full", "quiet", "off"]) },
     KeyDef { key: "delight.baseline", doc: "Time bought back compares with: the mouse in a typical web mail client, keyboard shortcuts, or no estimate.", default: || json!("mouse"), validate: |v| one_of(v, &["mouse", "shortcuts", "none"]) },
     KeyDef { key: "delight.today", doc: "Show the sidebar's Today line (what you got through today).", default: || json!(true), validate: boolean },
+    KeyDef { key: "insights.enabled", doc: "The Insights page (G Y). Off: no page, no reading of your mail history for it, and its derived history is deleted.", default: || json!(true), validate: boolean },
+    KeyDef { key: "insights.people", doc: "Insights: show who fills your inbox and who you write to (computed on this Mac when the page opens, never saved).", default: || json!(true), validate: boolean },
+    KeyDef { key: "insights.recap", doc: "Insights: the 'Last week' line on the first open of a new week.", default: || json!(true), validate: boolean },
+    KeyDef { key: "insights.range", doc: "Insights' range: week, month, year or all.", default: || json!("month"), validate: |v| one_of(v, &["week", "month", "year", "all"]) },
     KeyDef {
         key: "undoSendSeconds",
         doc: "Undo-send window in seconds, 0–30 (SND-1). 0 sends at once.",

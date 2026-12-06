@@ -11,8 +11,10 @@ import { activityApi, localDay, type ActivitySummary, type CountDelta, type Dail
 import { DECISION_KINDS, handled, saved, type CountLike, type Saved } from "./timeModel";
 
 export type Kind = "done" | "trash" | "spam" | "moved" | "muted" | "snoozed" | "thinking" | "replied" | "skipped";
-export type Surface = "focus" | "list" | "thread";
-export type Via = "key" | "click" | "bulk";
+/** Counted by Peregrine itself at a confirmed send or on a timer (docs/insights.md §5.1). */
+export type AutoKind = "words_sent" | "chip_sent" | "chip_words" | "fix_fact" | "fix_unsupported" | "fix_style" | "fix_promise" | "summary_shown" | "summary_msgs";
+export type Surface = "focus" | "list" | "thread" | "compose";
+export type Via = "key" | "click" | "bulk" | "auto";
 
 /** A key or a click: whichever came last (within a moment) made the action. */
 let lastKeyAt = -Infinity;
@@ -165,6 +167,17 @@ export class Ledger {
       this.emit();
     }
     return any;
+  }
+
+  /** Insights' counts (docs/insights.md §5.1): `via = auto`, never a decision, never time, no
+   *  per-conversation dedupe (the callers count once: a confirmed send, a 1.5 s timer). Level
+   *  Off records nothing. */
+  recordAuto(kind: AutoKind, surface: Surface, n: number): void {
+    if (!this.enabled() || !(n > 0)) return;
+    this.rollover();
+    this.add({ kind, surface, via: "auto", n: Math.floor(n) });
+    this.schedule();
+    this.emit();
   }
 
   /** Daily figures (focus sessions and time, caught up, views taken to zero). */

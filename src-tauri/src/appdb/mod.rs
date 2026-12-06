@@ -14,6 +14,7 @@ mod ai_usage;
 mod drafts;
 mod followups;
 pub(crate) mod identities;
+pub(crate) mod insights;
 mod migrations;
 mod outbox;
 mod purge;

@@ -173,6 +173,29 @@ function probe() {
       const b = q('.sb-item[data-cmd="go.thinkLater"] .sb-count');
       return b ? Number(txt(b).replace(/,/g, "")) : 0;
     })(),
+    // Insights (docs/insights.md): the page, its range, mode, focused card, read-out and figures.
+    insights: (() => {
+      const p = q(".ins-page:not([hidden])");
+      if (!p) return null;
+      const fc = q(".ins-card.is-focused");
+      const line = txt(q(".ins-card--time")) ?? "";
+      const dm = /([\d,]+) decisions?/.exec(line);
+      return {
+        ready: p.hasAttribute("data-insights-ready"),
+        range: p.getAttribute("data-insights-range"),
+        mode: p.getAttribute("data-insights-mode"),
+        focused: fc ? fc.getAttribute("data-insights-card") : null,
+        focusedText: txt(fc),
+        readout: txt(q("[data-insights-readout]")),
+        time: txt(q('[data-insights-figure="time"]')),
+        timeCard: line,
+        decisions: dm ? Number(dm[1].replace(/,/g, "")) : null,
+        how: !!q(".ins-how") || qa("[role=dialog]").some((d) => d.getAttribute("aria-label") === "How we count"),
+        rowCursor: q(".ins-prow.is-cursor")?.getAttribute("data-insights-row") ?? null,
+        recap: txt(q("[data-insights-recap]")),
+        cards: qa("[data-insights-card]").map((c) => c.getAttribute("data-insights-card")),
+      };
+    })(),
     focus: act && act !== document.body ? { tag: act.tagName.toLowerCase(), label: act.getAttribute("aria-label"), cls: String(act.className || "").slice(0, 60), editable: act.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName) } : null,
   };
 }

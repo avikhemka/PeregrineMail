@@ -206,7 +206,7 @@ impl Compiled {
             Compiled::Direct => f.direct,
             Compiled::Mailbox(bits) => any_in(&f.cats, bits),
             Compiled::Attachment => f.attach,
-            Compiled::MailingList => f.list_header || f.list_name || f.senders.iter().any(|&a| store.addr_is_bulk(a)),
+            Compiled::MailingList => super::features::is_automated(f.list_header, f.list_name, f.senders.iter().any(|&a| store.addr_is_bulk(a))),
             Compiled::AiCategory(rows) => rows.contains(&f.rowid),
         }
     }

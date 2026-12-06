@@ -5,7 +5,9 @@
 import { useEffect } from "react";
 import { useCommand } from "../../app/keyboard";
 import { useSettings } from "../settings/store";
-import { copy, duration, shortDay } from "./copy";
+import { insightsStore } from "../insights/store";
+import { keymap, displayKeys } from "../../lib/keys";
+import { copy, duration, insights as icopy, shortDay } from "./copy";
 import { HowWeCountButton } from "./HowWeCount";
 import { ledger } from "./ledger";
 import { closePopover, openPopover } from "./popovers";
@@ -83,6 +85,23 @@ export function WeekPopover() {
           <button type="button" className="dl-pop-link" data-tip="How the time is estimated" onClick={() => openPopover("how")}>
             How we count
           </button>
+          {values["insights.enabled"] !== false && (
+            <button
+              type="button"
+              className="dl-pop-link dl-pop-link--insights"
+              data-tip="The long view: your year, reply times, records"
+              data-cmd="go.insights"
+              onClick={() => {
+                closePopover();
+                insightsStore.show();
+              }}
+            >
+              {icopy.allInsights}{" "}
+              {(keymap.keysFor("go.insights")[0] ? displayKeys(keymap.keysFor("go.insights")[0]) : []).map((g, i) => (
+                <kbd key={i}>{g}</kbd>
+              ))}
+            </button>
+          )}
         </>
       )}
     </div>

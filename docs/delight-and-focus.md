@@ -570,6 +570,7 @@ Width 280, `Esc` closes, one `activity_summary` read.
 - "**Caught up 5 of the last 7 days**" with 7 small dots. No streak, no mention of a missed day.
 - "Inbox 2,051 → 1,870 this week · lowest since 3 Sep"
 - "How we count" link.
+- Last row "All insights `G Y`": the long view, docs/insights.md.
 
 Not built: consecutive-day streaks, daily goals, timers, notifications, leaderboards, badges.
 

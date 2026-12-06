@@ -137,6 +137,11 @@ export interface SettingsValues {
   "delight.baseline": "mouse" | "shortcuts" | "none";
   /** The sidebar's "Today" line. */
   "delight.today": boolean;
+  /** Insights (docs/insights.md §5.5): the page, its people lists, the Last week line, its range. */
+  "insights.enabled": boolean;
+  "insights.people": boolean;
+  "insights.recap": boolean;
+  "insights.range": "week" | "month" | "year" | "all";
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
@@ -208,6 +213,10 @@ export const DEFAULTS: SettingsValues = {
   "delight.level": "full",
   "delight.baseline": "mouse",
   "delight.today": true,
+  "insights.enabled": true,
+  "insights.people": true,
+  "insights.recap": true,
+  "insights.range": "month",
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -441,7 +450,12 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "delight.baseline":
       return v === "mouse" || v === "shortcuts" || v === "none" ? ok(v) : bad("Mouse, keyboard shortcuts or no estimate.");
     case "delight.today":
+    case "insights.enabled":
+    case "insights.people":
+    case "insights.recap":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "insights.range":
+      return v === "week" || v === "month" || v === "year" || v === "all" ? ok(v) : bad("Week, month, year or all.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

@@ -271,6 +271,93 @@ async function paintAfter(p, act, cond, timeout = 3000) {
   await act();
   return armed;
 }
+// Insights (docs/insights.md §6): G Y -> every card painted from the snapshot; ] -> numbers
+// swapped (pure TypeScript); a map hover's read-out; Esc -> the previous view painted. Rich mock.
+async function insightsBench() {
+  const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p2.goto(`${base}/?threads=3000&newmail=0&splits=0&insights=rich`);
+  await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(500);
+  await p2.evaluate(() => document.activeElement?.blur?.());
+  const gy = async () => {
+    await p2.keyboard.press("g");
+    await p2.keyboard.press("y");
+  };
+  // First open: the chunk and the first snapshot (not measured).
+  await gy();
+  await p2.waitForSelector("[data-insights-ready]", { timeout: 10_000 });
+  await p2.keyboard.press("Escape");
+  await sleep(300);
+  const open = [];
+  const range = [];
+  const back = [];
+  const hover = [];
+  const allCards = 'document.querySelector(".ins-page:not([hidden]) .ins-grid [data-insights-card=records]") && document.querySelector(".ins-page:not([hidden]) [data-insights-card=year] .ins-map")';
+  // keydown -> the condition holds in a DOM mutation callback: to the commit (the paint then
+  // waits for the next vsync, up to 16.7 ms whatever the work), as ui.when_keystroke_preview.
+  const commitAfter = async (act, cond) => {
+    await p2.evaluate((c) => {
+      const f = new Function(`return (${c})`);
+      window.__pgCommit = { t0: null, t1: null };
+      const st = window.__pgCommit;
+      // React commits a key's update in a microtask at the end of the event; a task queued from
+      // the keydown runs after it, so the first check that sees the condition is the commit.
+      const check = (n) => {
+        if (f()) st.t1 = performance.now();
+        else if (n < 500) setTimeout(() => check(n + 1), 0);
+      };
+      window.addEventListener(
+        "keydown",
+        () => {
+          st.t0 ??= performance.now();
+          setTimeout(() => check(0), 0);
+        },
+        { capture: true, once: true },
+      );
+    }, cond);
+    await act();
+    for (let k = 0; k < 100; k++) {
+      const v = await p2.evaluate(() => (window.__pgCommit.t1 !== null ? window.__pgCommit.t1 - window.__pgCommit.t0 : null));
+      if (v !== null) return v;
+      await sleep(20);
+    }
+    return null;
+  };
+  for (let i = 0; i < 10; i++) {
+    // G first, then the measured Y (the command runs on Y).
+    await p2.keyboard.press("g");
+    const t = await paintAfter(p2, () => p2.keyboard.press("y"), allCards);
+    if (t !== null) open.push(t);
+    await p2.waitForSelector("[data-insights-ready]", { timeout: 10_000 });
+    await sleep(150);
+    for (const [k, want] of [["]", "year"], ["[", "month"]]) {
+      const r = await commitAfter(() => p2.keyboard.press(k), `document.querySelector(".ins-page:not([hidden])")?.getAttribute("data-insights-range") === "${want}"`);
+      if (r !== null) range.push(r);
+      await sleep(80);
+    }
+    hover.push(
+      ...(await p2.evaluate(() => {
+        const out = document.querySelector("[data-insights-readout]");
+        const rects = [...document.querySelectorAll(".ins-map rect[data-i]")].slice(200, 230);
+        return rects.map((r) => {
+          const t0 = performance.now();
+          r.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+          void out?.textContent;
+          return performance.now() - t0;
+        });
+      })),
+    );
+    const b = await commitAfter(() => p2.keyboard.press("Escape"), '!document.querySelector(".ins-page:not([hidden])") && !!document.querySelector(".tl .row-main")');
+    if (b !== null) back.push(b);
+    await sleep(200);
+  }
+  record("ui.insights_open", open, 80);
+  record("ui.insights_range", range, 32);
+  record("ui.insights_map_hover", hover, 4);
+  record("ui.insights_back", back, 32);
+  await p2.close();
+}
+
 async function delightBench() {
   const fresh = async (q = "", init) => {
     const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -406,6 +493,7 @@ async function delightBench() {
   console.error(`${"ui.delight_overhead_p95".padEnd(30)} ${results.metrics["ui.delight_overhead_p95"].value} ms (full ${p95(full)} − off ${p95(off)})`);
 }
 await delightBench();
+await insightsBench();
 await focusList();
 await focusList();
 

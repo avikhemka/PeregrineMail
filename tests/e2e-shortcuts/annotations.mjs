@@ -48,6 +48,7 @@ export const CONTEXTS = {
   "focus-checkpoint": "Focus mode's checkpoint card (Smart): Needs you, New today and This week decided, backlog left ('You’re caught up on this week'), no conversation on screen",
   "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
   sidebar: "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+  insights: "The Insights page (G Y; ?insights=rich is the seasoned user), its numbers in (data-insights-ready), a card focused, docs/insights.md §4",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -138,6 +139,12 @@ export const COMMANDS = {
   // docs/delight-and-focus.md §4.4
   "focus.nextSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the rest of the current section counts as skipped; the section pill (data-focus-section) changes and the conversation on screen is the next section's first", "]"),
   "focus.prevSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the section pill changes to the previous non-empty section and the conversation on screen is its first undecided one", "["),
+  // docs/insights.md §1
+  "go.insights": c("navigation", ["list", "thread", "split", "search", "think-later", "sidebar", "focus-end", "insights"], ["focus", "typing", "composer", "settings", "palette", "confirm-dialog", "chip-draft"], {
+    list: "the Insights page covers the list and reader (the sidebar stays), its numbers painted; Esc or G Y again: the same view, cursor and scroll as before, no request",
+    insights: "G Y again leaves (as Esc); any other G key leaves for that view",
+    "focus-end": "Insights over Focus's end card; Esc: the end card again",
+  }, "G then Y. Inert means: the keymap's go.insights is off there (a walk with a conversation on screen, the composer, every dialog) or the key is typed into a field."),
   "progress.open": c("reading-and-misc", ["palette"], [], "palette only (Show your week): the Your week dialog opens; Esc closes it"),
 
   // ── triage ────────────────────────────────────────────────────────────
@@ -402,6 +409,16 @@ export const LOCAL_KEYS = [
   // find bar (⌘F in a conversation)
   k("findBar.keys", "reading-and-misc", "find", ["enter", "shift+enter", "mod+g", "mod+shift+g", "mod+f", "escape"], "↵ / ⌘G next, ⇧↵ / ⇧⌘G previous (wrapping, expanding / unfolding as it goes), ⌘F selects the field's text, Esc closes the bar, clears every highlight and gives the keys back to the conversation (J / K at once)", "src/features/thread/FindBar.tsx", "step(e.shiftKey ? -1 : 1);"),
   k("findBar.typing", "reading-and-misc", "find", ["e", "#", "s", "j", "!", "/", "?", "g i", "any"], "typed into the find field (the incremental search runs); no shortcut fires: nothing is marked done, trashed, starred, opened or navigated", "src/features/thread/FindBar.tsx", "Everything else is the field's"),
+  // Insights (docs/insights.md §4): every key but G Y is the view's own (InsightsView.tsx).
+  k("insights.cards", "navigation", "insights", ["j", "k", "down", "up", "tab", "shift+tab"], "the next / previous card gets the focus ring (2 px accent), scrolled into view", "src/features/insights/InsightsView.tsx", "return move(1);"),
+  k("insights.range", "navigation", "insights", ["[", "]"], "previous / next range (Week · Month · Year · All): the switch and the numbers change, no bridge call", "src/features/insights/InsightsView.tsx", 'setRange(RANGES[Math.max(0, Math.min(RANGES.length - 1, i + (chord === "]" ? 1 : -1)))]);'),
+  k("insights.how", "navigation", "insights", ["i"], "the focused card's How we count opens; I or Esc closes it (card 1: D&F's How we count)", "src/features/insights/InsightsView.tsx", 'return setHow((h) => (h === s.focused ? null : (s.focused as CardId)));'),
+  k("insights.enter", "navigation", "insights", ["enter"], "the focused card's one action: card 1 dismisses the tip, card 2 enters the map (day cursor on today), card 3 starts Focus, card 6 moves into its lists and ↵ on a row searches from: / to: that address", "src/features/insights/InsightsView.tsx", 'if (s.focused === "inbox") return fn.current.startFocus();'),
+  k("insights.map", "navigation", "insights", ["left", "right", "up", "down"], "in the map: the day cursor moves (←/→ a week, ↑/↓ a day) and the read-out follows; on card 6 ←/→ page the chapters", "src/features/insights/InsightsView.tsx", "setCursor((c) => Math.max(0, Math.min(last, (c ?? last) + d)));"),
+  k("insights.copy", "navigation", "insights", ["mod+c", "mod+shift+c"], "⌘C copies the focused card as plain text (people lists never); ⌘⇧C copies card 1 as a PNG image and says so in a toast", "src/features/insights/InsightsView.tsx", 'if (chord === "mod+shift+c") {'),
+  k("insights.escape", "navigation", "insights", ["escape"], "Esc closes a popover, else leaves the map or list, else leaves Insights (the view under it as it was)", "src/features/insights/InsightsView.tsx", "return fn.current.leave();"),
+  k("insights.inert", "navigation", "insights", ["e", "#", "r", "c", "h", "t", "z", "s", "1", "2", "3", "4"], "every triage, compose and chip key does nothing on the Insights page: no call reaches the mock, the page stays", "src/features/insights/InsightsView.tsx", "if (INERT.test(e.key) && !e.shiftKey) eat();"),
+  k("insights.global", "navigation", "insights", ["mod+k", "?"], "⌘K opens the palette and ? the shortcut sheet, as everywhere; closing them puts the focus back on the card", "src/features/insights/InsightsView.tsx", "⌘K and the rest: the keymap's"),
   k("latePrompt.keys", "reading-and-misc", "late-prompt", ["mod+enter", "e", "escape", "enter"], "⌘↵ sends now, E edits it, Esc keeps it scheduled (all three only once the prompt has been up 600 ms, never on a key repeat); a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field, or on Review) and gives focus back to that field or composer when answered; after E the next held send waits behind the composer; ⌘↵ in Scheduled or a composer rests 700 ms after an answer", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
 ];
 

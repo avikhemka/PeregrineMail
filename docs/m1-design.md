@@ -3706,3 +3706,25 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   `ui.focus_decide` / `ui.focus_skip` / `ui.focus_reorder` / `ui.focus_reorder_back` /
   `ui.focus_section_jump` / `ui.focus_end_card` / `ui.zero_state` / `ui.week_popover` /
   `ui.delight_overhead` (bench/ui).
+
+## Insights (`src/features/insights/`, `src-tauri/src/insights/`, `appdb/insights.rs`; docs/insights.md)
+
+Commands (all off the key path; the page is a lazy chunk preloaded at idle):
+
+| Command | Args | Returns |
+|---|---|---|
+| `insights_snapshot` | `range` | `{ json, inputs }` of `insight_snapshot['page:<range>']` (else the newest page), or null |
+| `insights_refresh` | `{ today, tz: { name, offsets: [utcFrom, minutesEast][] }, inputs, range, focusActive, knownInputs }` | `{ data: InsightsData \| null, inputs }`; null data when `knownInputs` match. Seeds `activity_rollup` once, brings `mail_day` up to date from `mail_hw − 3 days`, starts the sliced first read, writes the snapshot |
+| `insights_close` | | stops the first read at its next slice |
+| `insights_people` | `{ today }` | senders (top 8), the fewest senders that bring half (≤ 20), people replied to (top 5, latency from 5), received share by split; in memory per data version |
+| `insights_note` | `{ kind: records \| chapter \| tip \| recapWeek \| level, … }` | records merged (only better; today's may move until the day closes), a chapter (numbers and ids only), a dismissed tip, the recap week, an off stretch of `delight.level` |
+| `insights_reset` | `disable` | false: empty `mail_day` (read again next open); true: delete every derived table |
+| `insights_ai` | `{ action: preview \| send \| remove, chapterId, payload }` | the confirm sheet's provider / model / estimated cost; `send` posts the stored chapter's numbers only, keeps the text only when every number in it is in the payload |
+
+`InsightsData`: `activity` (`activity_range`: counts, daily rows, start, rollup for 400 days),
+`mail` (`mail_day`, 24 months), `records`, `chapters`, `tipsDismissed`, `offRanges`, `recapWeek`,
+`mailDone`, `mailBackTo`, `mailReady`. Every card figure is worked out in `metrics.ts`, so a range
+switch makes no bridge call. Ledger kinds `words_sent`, `chip_sent`, `chip_words`, `fix_*`,
+`summary_shown`, `summary_msgs` are `via = auto` and outside `timeModel.ts`'s `TIME_KINDS`.
+Keys: only `go.insights` (`g y`) is a keymap command; the view's own keys are a window capture
+listener (scope `insights` in tests/e2e-shortcuts/annotations.mjs).

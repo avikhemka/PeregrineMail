@@ -39,7 +39,8 @@
     "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
     "focus-checkpoint": "Focus mode's checkpoint card (Smart): Needs you, New today and This week decided, backlog left ('You’re caught up on this week'), no conversation on screen",
     "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
-    "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2"
+    "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+    "insights": "The Insights page (G Y; ?insights=rich is the seasoned user), its numbers in (data-insights-ready), a card focused, docs/insights.md §4"
   },
   "groups": [
     "navigation",
@@ -50,11 +51,11 @@
   ],
   "summary": {
     "navigation": {
-      "commands": 20,
-      "localKeys": 3,
-      "works": 90,
-      "inert": 114,
-      "cells": 204
+      "commands": 21,
+      "localKeys": 12,
+      "works": 107,
+      "inert": 121,
+      "cells": 228
     },
     "triage": {
       "commands": 18,
@@ -85,9 +86,9 @@
       "cells": 91
     },
     "total": {
-      "commands": 98,
-      "localKeys": 77,
-      "cells": 936
+      "commands": 99,
+      "localKeys": 86,
+      "cells": 960
     }
   },
   "commands": [
@@ -783,7 +784,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -817,7 +818,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -844,7 +845,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -871,7 +872,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -898,7 +899,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -925,7 +926,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -952,7 +953,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -1971,7 +1972,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -1999,7 +2000,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -2451,7 +2452,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -3055,7 +3056,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal && !composer"
+          "enabled": "!overlay && !composer"
         }
       ],
       "works": [
@@ -3163,7 +3164,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!overlay"
         }
       ],
       "works": [
@@ -3266,6 +3267,47 @@
       ],
       "inert": [],
       "effect": "palette only (Show your week): the Your week dialog opens; Esc closes it"
+    },
+    {
+      "id": "go.insights",
+      "title": "Insights",
+      "keys": [
+        "g y"
+      ],
+      "paletteGroup": "Go to",
+      "testGroup": "navigation",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "insightsOn && !overlay && !composer && !(focusOn && !!openId)"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "split",
+        "search",
+        "think-later",
+        "sidebar",
+        "focus-end",
+        "insights"
+      ],
+      "inert": [
+        "focus",
+        "typing",
+        "composer",
+        "settings",
+        "palette",
+        "confirm-dialog",
+        "chip-draft"
+      ],
+      "effect": {
+        "list": "the Insights page covers the list and reader (the sidebar stays), its numbers painted; Esc or G Y again: the same view, cursor and scroll as before, no request",
+        "insights": "G Y again leaves (as Esc); any other G key leaves for that view",
+        "focus-end": "Insights over Focus's end card; Esc: the end card again"
+      },
+      "notes": "G then Y. Inert means: the keymap's go.insights is off there (a walk with a conversation on screen, the composer, every dialog) or the key is typed into a field."
     },
     {
       "id": "snippet.*",
@@ -4551,6 +4593,154 @@
       "source": "src/features/thread/FindBar.tsx",
       "works": [
         "find"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.cards",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "j",
+        "k",
+        "down",
+        "up",
+        "tab",
+        "shift+tab"
+      ],
+      "effect": "the next / previous card gets the focus ring (2 px accent), scrolled into view",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.range",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "[",
+        "]"
+      ],
+      "effect": "previous / next range (Week · Month · Year · All): the switch and the numbers change, no bridge call",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.how",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "i"
+      ],
+      "effect": "the focused card's How we count opens; I or Esc closes it (card 1: D&F's How we count)",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.enter",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "enter"
+      ],
+      "effect": "the focused card's one action: card 1 dismisses the tip, card 2 enters the map (day cursor on today), card 3 starts Focus, card 6 moves into its lists and ↵ on a row searches from: / to: that address",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.map",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "effect": "in the map: the day cursor moves (←/→ a week, ↑/↓ a day) and the read-out follows; on card 6 ←/→ page the chapters",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.copy",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "mod+c",
+        "mod+shift+c"
+      ],
+      "effect": "⌘C copies the focused card as plain text (people lists never); ⌘⇧C copies card 1 as a PNG image and says so in a toast",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.escape",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "escape"
+      ],
+      "effect": "Esc closes a popover, else leaves the map or list, else leaves Insights (the view under it as it was)",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.inert",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "e",
+        "#",
+        "r",
+        "c",
+        "h",
+        "t",
+        "z",
+        "s",
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "effect": "every triage, compose and chip key does nothing on the Insights page: no call reaches the mock, the page stays",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
+      ],
+      "inert": []
+    },
+    {
+      "id": "insights.global",
+      "testGroup": "navigation",
+      "scope": "insights",
+      "keys": [
+        "mod+k",
+        "?"
+      ],
+      "effect": "⌘K opens the palette and ? the shortcut sheet, as everywhere; closing them puts the focus back on the card",
+      "source": "src/features/insights/InsightsView.tsx",
+      "works": [
+        "insights"
       ],
       "inert": []
     },
