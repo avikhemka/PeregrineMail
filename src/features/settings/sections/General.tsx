@@ -19,6 +19,7 @@ registerSettingsGroup({
     { id: "general.readingPane", label: "Reading pane", tip: "Shows the conversation beside the list; narrow windows show one column.", keywords: ["layout", "preview", "three pane", "split view", "columns"], keys: ["layout.readingPane", "layout.paneListWidth"], palette: true },
     { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
     { id: "general.saveFolder", label: "Save attachments to", tip: "Where ⌘S and ⇧⌘S save attachments; empty means your Downloads folder.", keywords: ["attachments", "download", "folder", "save"], keys: ["attachments.saveFolder"] },
+    { id: "general.quickLook", label: "Preview attachments in Quick Look", tip: "Off: Space opens attachments in their own app, as videos and audio always do.", keywords: ["attachments", "preview", "space", "quick look", "quicklook"], keys: ["attachments.quickLook"] },
     { id: "general.defaultMail", label: "Default mail app", tip: "mailto: links open in Peregrine.", keywords: ["mailto", "handler"] },
     { id: "general.settingsFile", label: "Settings file", tip: "settings.json holds these settings; keys and tokens stay in the Keychain.", keywords: ["settings.json", "backup", "finder"] },
   ],
@@ -31,6 +32,7 @@ function General() {
   const pane = useSetting("layout.readingPane");
   const login = useSetting("app.launchAtLogin");
   const saveFolder = useSetting("attachments.saveFolder");
+  const quickLook = useSetting("attachments.quickLook");
   const { path } = useSettings();
   return (
     <>
@@ -65,6 +67,9 @@ function General() {
       </Row>
       <Row id="general.saveFolder" state={saveFolder.state} cmd="attachment.save">
         <TextField label="Save attachments to" value={saveFolder.value ?? ""} placeholder="~/Downloads" onCommit={(v) => void saveFolder.set(v.trim() ? v.trim() : null)} />
+      </Row>
+      <Row id="general.quickLook" state={quickLook.state}>
+        <Switch label="Preview attachments in Quick Look" checked={quickLook.value} onChange={(v) => void quickLook.set(v)} />
       </Row>
       <DefaultMailApp />
       <Row id="general.settingsFile">

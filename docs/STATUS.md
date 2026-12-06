@@ -148,7 +148,9 @@ quote is kept and send asks twice), engine files are copied only once complete, 
 capped and never silently dropped, the poll re-asks the engine and gives up with Retry, cached
 copies go with a removed account and are swept daily. Quick Look: the in-process QLPreviewPanel
 (`reading/quicklook.rs`, branch `native-quicklook`, after 0.3.1 dropped the crashing `qlmanage`);
-its arrows move the chip cursor (`preview:current`). Not done: body-image Quick Look. Not run against real accounts or in the installed app.
+its arrows move the chip cursor (`preview:current`); audio and video open in their app; kill switch
+`attachments.quickLook`. Not done: body-image Quick Look. Not run against real accounts or in the
+installed app, and not yet checked with the screen unlocked (docs/attachments.md §7).
 
 **Answer chips (owner request, 5 Dec 2026, branch `answer-chips`; spec docs/answer-chips.md).**
 Under the summary card's "Action for you", up to four decision chips (`1`–`4`, `0` Other…,

@@ -116,9 +116,9 @@ export function preview(items: PreviewItem[], index: number, names?: (key: strin
   );
 }
 
-/** Leaving the conversation: a preview still waiting on a download never pops up later. */
-export function cancelPendingPreview(): void {
-  if (!pending) return;
+/** Leaving the conversation: the Quick Look panel (in the app, so it can outlive the
+ *  conversation) closes, and a preview still waiting on a download never pops up later. */
+export function closePreview(): void {
   pending = null;
   void readingApi.filePreviewClose().catch(() => {});
 }

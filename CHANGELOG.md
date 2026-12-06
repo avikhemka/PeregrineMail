@@ -8,7 +8,7 @@ the change shipped in.
 ## Unreleased
 
 ### Improved
-- `Space` on an attachment opens it in Quick Look inside Peregrine again, the same preview Finder uses, and it no longer crashes. Use `←` and `→` in the preview to step through every attachment in the conversation, with the attachment you're on following along; `Space` or `Esc` closes it and puts you back where you were. Videos and audio play right in the preview too. (#36)
+- `Space` on an attachment opens it in Quick Look inside Peregrine again, the same preview Finder uses. Use `←` and `→` in the preview to step through the conversation's attachments, with the attachment you're on following along, and `Space` or `Esc` to close it. Videos and audio open in their own app, as they did in 0.3.1. If the preview ever misbehaves, turn off "Preview attachments in Quick Look" in Settings → General and `Space` opens every attachment in its own app. (#36)
 
 ## 0.3.1 — 6 Dec 2026
 

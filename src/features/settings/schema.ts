@@ -151,6 +151,9 @@ export interface SettingsValues {
   "insights.range": "week" | "month" | "year" | "all";
   /** Where ⌘S / ⇧⌘S save attachments (docs/attachments.md §3.3); null = Downloads. */
   "attachments.saveFolder": string | null;
+  /** Space previews attachments in Quick Look inside the app (docs/attachments.md §3.1); off opens
+   *  them in their own app. Audio and video always open in their own app. */
+  "attachments.quickLook": boolean;
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
@@ -233,6 +236,7 @@ export const DEFAULTS: SettingsValues = {
   "insights.recap": true,
   "insights.range": "month",
   "attachments.saveFolder": null,
+  "attachments.quickLook": true,
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -475,6 +479,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "insights.enabled":
     case "insights.people":
     case "insights.recap":
+    case "attachments.quickLook":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "insights.range":
       return v === "week" || v === "month" || v === "year" || v === "all" ? ok(v) : bad("Week, month, year or all.");

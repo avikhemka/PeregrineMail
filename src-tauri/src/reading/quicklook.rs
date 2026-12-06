@@ -2,20 +2,31 @@
 //! (docs/attachments.md §3.1): the panel Finder uses, in our process, over the cached
 //! read-only copies of §3.4.
 //!
-//! Everything AppKit happens on the main thread ([`show`], [`close`]); `Reading::preview`
-//! dispatches there. The panel finds its controller through the responder chain: the window
-//! that asked for the preview answers `acceptsPreviewPanelControl:` (the three controller
-//! methods are added to its class at first use) and hands the panel one long-lived
-//! [`Controller`] object as data source and delegate. The controller serves the file URLs,
-//! reports the panel's current item (key-value observing `currentPreviewItemIndex`) as
-//! [`PanelEvent::Current`], closes on Space and Esc, steps on ← / → (wrapping), and reports
-//! [`PanelEvent::Closed`] once when the panel goes away, after which the asking window is key
-//! again. If the framework or the panel is not available, [`show`] fails and the caller opens
+//! Everything AppKit happens on the main thread ([`show`], [`close`], [`prewarm`],
+//! [`shutdown`]); `Reading::preview` dispatches there. The panel finds its controller through the
+//! responder chain: the app's main window (a `TaoWindow`, passed in by the caller) answers
+//! `acceptsPreviewPanelControl:` (the three controller methods are added to `TaoWindow` at first
+//! use, and to no other class) and hands the panel one long-lived [`Controller`] object as data
+//! source and delegate. The controller serves the file URLs, reports the panel's current item
+//! (key-value observing `currentPreviewItemIndex`) as [`PanelEvent::Current`], closes on Space
+//! and Esc, steps on ← / → (wrapping), and reports [`PanelEvent::Closed`] once when the panel
+//! goes away. If the framework or the panel is not available, [`show`] fails and the caller opens
 //! the file in its own app.
 //!
-//! `qlmanage -p` (the previous path) is gone: launched from the app it crashed on macOS 27.
+//! Audio and video never reach the panel ([`plays_media`]), not even as neighbours (the panel
+//! preloads the items next to the current one). The panel draws every preview in Quick Look's
+//! own service process (`QuickLookUIService`; checked with `lsof` on macOS 27: `Image`,
+//! `PDFKit`, `Music` and `Movie.qldisplay` load there, none in Peregrine), so a display bundle
+//! that throws takes that service down, not Peregrine. But `Movie.qldisplay` is the bundle that
+//! threw in every `qlmanage` crash on macOS 27 (`-[AVPlayerItem setHighlightedTimeRanges:]`), so
+//! audio and video open in their own app instead of risking a dead preview. `qlmanage -p` (the
+//! previous path) is gone.
+//!
+//! Every method AppKit calls reads the shown set with `try_with` / `try_borrow` and no AppKit
+//! call is made while the set is borrowed, so nothing here can panic inside an AppKit callback
+//! (a panic there aborts the app).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What the panel reports back (the UI's `preview:current` / `preview:closed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +45,8 @@ pub struct PanelSet {
 }
 
 impl PanelSet {
-    /// The set from every item of the request (`None` path: not on disk yet, left out), opened
-    /// on the item at `index`. `None` when that item has no path.
+    /// The set from every item of the request (`None` path: not on disk yet or not for the
+    /// panel, left out), opened on the item at `index`. `None` when that item has no path.
     pub fn build(entries: Vec<(String, Option<PathBuf>)>, index: usize) -> Option<PanelSet> {
         entries.get(index)?.1.as_ref()?;
         let mut set = PanelSet { keys: Vec::new(), paths: Vec::new(), index: 0 };
@@ -70,10 +81,40 @@ pub fn valid_index(raw: isize, n: usize) -> Option<usize> {
     usize::try_from(raw).ok().filter(|&i| i < n)
 }
 
+/// Audio and video extensions (the panel would load `Movie.qldisplay` / `Music.qldisplay` for
+/// them). On macOS the system's type table is asked as well (`public.audiovisual-content`).
+const MEDIA_EXTS: &[&str] = &[
+    // video
+    "3g2", "3gp", "3gpp", "asf", "avi", "dv", "f4v", "flv", "m2t", "m2ts", "m2v", "m4v", "mkv", "mov", "movie", "mp4", "mpe", "mpeg", "mpg",
+    "mts", "mxf", "ogv", "qt", "rm", "rmvb", "ts", "vob", "webm", "wmv",
+    // audio
+    "aac", "ac3", "adts", "aif", "aifc", "aiff", "amr", "ape", "au", "caf", "eac3", "flac", "kar", "m4a", "m4b", "m4p", "m4r", "mid", "midi",
+    "mka", "mp2", "mp3", "mpga", "oga", "ogg", "opus", "ra", "snd", "wav", "wave", "weba", "wma",
+];
+
+/// Whether a file is audio or video, which opens in its own app instead of the panel (see the
+/// module docs: the panel's media bundle throws on macOS 27).
+pub fn plays_media(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) else { return false };
+    if MEDIA_EXTS.contains(&ext.as_str()) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        imp::uttype_is_media(&ext)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
-pub use imp::{close, show};
+pub use imp::{close, prewarm, show, shutdown};
+
+/// Debug builds: the self-test that drives the real panel (`PEREGRINE_DEBUG_QL`).
 #[cfg(all(target_os = "macos", debug_assertions))]
-pub use imp::{debug_capture, debug_key, debug_panel, debug_prepare};
+pub mod selftest;
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -85,14 +126,14 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, Imp, Sel};
     use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWindow};
+    use objc2_app_kit::{NSEvent, NSEventType, NSWindow};
     use objc2_foundation::{NSObject, NSString, NSURL};
 
     use super::{PanelEvent, PanelSet, step, valid_index};
 
     /// What the panel is showing (main thread only).
-    struct Shown {
-        keys: Vec<String>,
+    pub(super) struct Shown {
+        pub(super) keys: Vec<String>,
         urls: Vec<Retained<NSURL>>,
         /// The index the panel should be on (set before the panel asks, kept as it moves).
         index: usize,
@@ -104,20 +145,42 @@ mod imp {
         /// Re-asks left for `want` (the panel can restore its old position after a reload).
         tries: u8,
         on_event: Rc<dyn Fn(PanelEvent)>,
-        /// The window that asked: key again when the panel closes.
-        window: Option<Retained<NSWindow>>,
+        /// The main window: key again when we close the panel ourselves.
+        window: Retained<NSWindow>,
+    }
+
+    impl Shown {
+        fn current_key(&self) -> String {
+            self.keys.get(self.index).cloned().unwrap_or_default()
+        }
     }
 
     thread_local! {
         static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
-        /// The data source / delegate, alive for the app's lifetime (the panel's `dataSource`
-        /// and `delegate` are `assign`).
+        /// The data source / delegate (the panel's `dataSource` and `delegate` are `assign`).
+        /// One extra retain is leaked when it is made, so it outlives this thread-local at exit.
         static CONTROLLER: RefCell<Option<Retained<Controller>>> = const { RefCell::new(None) };
         /// The panel we observe `currentPreviewItemIndex` on, while we control it.
         static OBSERVED: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
-        /// Window classes that answer the controller methods already.
-        static PATCHED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static PATCHED: Cell<bool> = const { Cell::new(false) };
         static LOADED: Cell<Option<bool>> = const { Cell::new(None) };
+        /// Set while our own `hide` orders the panel out (its end / close callbacks then put
+        /// the main window back in front).
+        static CLOSING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Read the shown set: `None` when it can't be read (thread-local gone at exit, or already
+    /// borrowed). Never call AppKit inside `f`.
+    pub(super) fn peek<R>(f: impl FnOnce(&Option<Shown>) -> R) -> Option<R> {
+        SHOWN.try_with(|s| s.try_borrow().ok().map(|s| f(&s))).ok().flatten()
+    }
+
+    fn poke<R>(f: impl FnOnce(&mut Option<Shown>) -> R) -> Option<R> {
+        SHOWN.try_with(|s| s.try_borrow_mut().ok().map(|mut s| f(&mut s))).ok().flatten()
+    }
+
+    fn controller_ref() -> Option<Retained<Controller>> {
+        CONTROLLER.try_with(|c| c.try_borrow().ok().and_then(|c| c.clone())).ok().flatten()
     }
 
     const KEY_SPACE: u16 = 49;
@@ -125,6 +188,8 @@ mod imp {
     const KEY_LEFT: u16 = 123;
     const KEY_RIGHT: u16 = 124;
     const KVO_PATH: &str = "currentPreviewItemIndex";
+    /// The only window class the controller methods are added to (Tauri's main window).
+    const WINDOW_CLASS: &str = "TaoWindow";
 
     define_class!(
         #[unsafe(super(NSObject))]
@@ -136,16 +201,16 @@ mod imp {
             // QLPreviewPanelDataSource
             #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
             fn number_of_items(&self, _panel: Option<&AnyObject>) -> isize {
-                SHOWN.with(|s| s.borrow().as_ref().map_or(0, |s| s.urls.len() as isize))
+                peek(|s| s.as_ref().map_or(0, |s| s.urls.len() as isize)).unwrap_or(0)
             }
 
             #[unsafe(method_id(previewPanel:previewItemAtIndex:))]
             fn item_at(&self, _panel: Option<&AnyObject>, index: isize) -> Option<Retained<NSURL>> {
-                SHOWN.with(|s| {
-                    let s = s.borrow();
+                peek(|s| {
                     let s = s.as_ref()?;
                     valid_index(index, s.urls.len()).map(|i| s.urls[i].clone())
                 })
+                .flatten()
             }
 
             // QLPreviewPanelDelegate
@@ -157,7 +222,7 @@ mod imp {
             // NSWindowDelegate (the panel's own close: its button, Esc it handled itself)
             #[unsafe(method(windowWillClose:))]
             fn window_will_close(&self, _n: Option<&AnyObject>) {
-                finish();
+                finish(CLOSING.get());
             }
 
             #[unsafe(method(peregrineReassertIndex:))]
@@ -167,19 +232,36 @@ mod imp {
                 }
             }
 
+            /// The deferred close after AppKit ended our control: order the panel out unless a
+            /// new preview took it in the meantime.
+            #[unsafe(method(peregrineOrderOutIfIdle:))]
+            fn order_out_if_idle(&self, panel: Option<&AnyObject>) {
+                let idle = peek(|s| s.is_none()).unwrap_or(false);
+                if let Some(panel) = panel
+                    && idle
+                    && is_visible(panel)
+                {
+                    log::debug!("quicklook: control ended with the panel up: ordering it out");
+                    let _: () = unsafe { msg_send![panel, orderOut: std::ptr::null::<AnyObject>()] };
+                    detach_if_uncontrolled(panel);
+                }
+            }
+
             // Key-value observing of the panel's `currentPreviewItemIndex`.
             #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
             fn observe(&self, path: Option<&NSString>, object: Option<&AnyObject>, _change: Option<&AnyObject>, _ctx: *mut c_void) {
                 if path.is_some_and(|p| p.to_string() == KVO_PATH)
                     && let Some(panel) = object
                 {
+                    log::trace!("quicklook: KVO currentPreviewItemIndex");
                     report_current(panel);
                 }
             }
         }
     );
 
-    /// The panel's keys it leaves to us: Space and Esc close, ← / → step (wrapping).
+    /// The panel's keys it leaves to us: Space and Esc close, ← / → step (wrapping) when there
+    /// is more than one item.
     fn handle_key(panel: Option<&AnyObject>, event: Option<&NSEvent>) -> bool {
         let (Some(panel), Some(event)) = (panel, event) else { return false };
         if event.r#type() != NSEventType::KeyDown {
@@ -194,15 +276,12 @@ mod imp {
                 true
             }
             k @ (KEY_LEFT | KEY_RIGHT) => {
-                let target = SHOWN.with(|s| {
-                    let s = s.borrow();
-                    let s = s.as_ref()?;
-                    let cur = current_index(panel, s.urls.len()).unwrap_or(s.index);
-                    Some(step(cur, s.urls.len(), k == KEY_RIGHT))
-                });
-                if let Some(i) = target {
-                    go_to(panel, i);
+                let Some(Some((n, at))) = peek(|s| s.as_ref().map(|s| (s.urls.len(), s.index))) else { return false };
+                if n < 2 {
+                    return false; // nothing to step to: the panel keeps the key
                 }
+                let cur = current_index(panel, n).unwrap_or(at);
+                go_to(panel, step(cur, n, k == KEY_RIGHT));
                 true
             }
             _ => false,
@@ -232,33 +311,38 @@ mod imp {
         AnyClass::get(c"QLPreviewPanel")
     }
 
-    fn controller(mtm: MainThreadMarker) -> Retained<Controller> {
-        CONTROLLER.with(|c| {
-            c.borrow_mut()
-                .get_or_insert_with(|| {
-                    // Declare the protocols the panel expects (they exist once QuickLookUI is
-                    // loaded); conformance is only a declaration here, the methods are above.
-                    let cls = Controller::class() as *const AnyClass as *mut AnyClass;
-                    for name in [c"QLPreviewPanelDataSource", c"QLPreviewPanelDelegate"] {
-                        if let Some(p) = AnyProtocol::get(name) {
-                            // SAFETY: adding a protocol to our own registered class.
-                            unsafe { objc2::ffi::class_addProtocol(cls, p) };
-                        }
-                    }
-                    Controller::new(mtm)
-                })
-                .clone()
-        })
+    fn controller(mtm: MainThreadMarker) -> Option<Retained<Controller>> {
+        if let Some(c) = controller_ref() {
+            return Some(c);
+        }
+        // Declare the protocols the panel expects (they exist once QuickLookUI is loaded);
+        // conformance is only a declaration here, the methods are above.
+        let cls = Controller::class() as *const AnyClass as *mut AnyClass;
+        for name in [c"QLPreviewPanelDataSource", c"QLPreviewPanelDelegate"] {
+            if let Some(p) = AnyProtocol::get(name) {
+                // SAFETY: adding a protocol to our own registered class.
+                unsafe { objc2::ffi::class_addProtocol(cls, p) };
+            }
+        }
+        let c = Controller::new(mtm);
+        // Never deallocated: the panel holds it unretained, possibly past thread-local teardown.
+        std::mem::forget(c.clone());
+        CONTROLLER.try_with(|slot| slot.try_borrow_mut().ok().map(|mut s| *s = Some(c.clone()))).ok().flatten()?;
+        Some(c)
     }
 
-    fn shared_panel() -> Option<Retained<AnyObject>> {
+    pub(super) fn shared_panel() -> Option<Retained<AnyObject>> {
         let cls = panel_class()?;
         // SAFETY: `+[QLPreviewPanel sharedPreviewPanel]` returns the app's one panel.
         unsafe { msg_send![cls, sharedPreviewPanel] }
     }
 
-    fn panel_exists() -> bool {
+    pub(super) fn panel_exists() -> bool {
         panel_class().is_some_and(|cls| unsafe { msg_send![cls, sharedPreviewPanelExists] })
+    }
+
+    pub(super) fn is_visible(panel: &AnyObject) -> bool {
+        unsafe { msg_send![panel, isVisible] }
     }
 
     fn current_index(panel: &AnyObject, n: usize) -> Option<usize> {
@@ -266,9 +350,26 @@ mod imp {
         valid_index(raw, n)
     }
 
+    fn is_ours(panel: &AnyObject) -> bool {
+        let ds: *const AnyObject = unsafe { msg_send![panel, dataSource] };
+        controller_ref().is_some_and(|c| std::ptr::eq(ds, &*c as *const Controller as *const AnyObject))
+    }
+
+    fn has_controller(panel: &AnyObject) -> bool {
+        let owner: Option<Retained<AnyObject>> = unsafe { msg_send![panel, currentController] };
+        owner.is_some()
+    }
+
+    fn schedule(panel: &AnyObject, sel: Sel, delay: f64) {
+        if let Some(ctrl) = controller_ref() {
+            let obj: &AnyObject = &ctrl;
+            let _: () = unsafe { msg_send![obj, performSelector: sel, withObject: panel, afterDelay: delay] };
+        }
+    }
+
     fn go_to(panel: &AnyObject, i: usize) {
-        SHOWN.with(|s| {
-            if let Some(s) = s.borrow_mut().as_mut() {
+        poke(|s| {
+            if let Some(s) = s.as_mut() {
                 s.index = i;
                 s.want = Some(i);
                 s.tries = 3;
@@ -278,45 +379,44 @@ mod imp {
         let _: () = unsafe { msg_send![panel, setCurrentPreviewItemIndex: i as isize] };
         report_current(panel);
         // A reload can put the panel back where it was a moment later: check on the next turn.
-        let ctrl = CONTROLLER.with(|c| c.borrow().clone());
-        if let Some(ctrl) = ctrl {
-            let obj: &AnyObject = &ctrl;
-            let _: () = unsafe { msg_send![obj, performSelector: sel!(peregrineReassertIndex:), withObject: panel, afterDelay: 0.0f64] };
-        }
+        schedule(panel, sel!(peregrineReassertIndex:), 0.0);
     }
 
     /// The deferred check of `go_to`: ask again while the panel is not on the wanted item.
     fn reassert(panel: &AnyObject) {
-        let again = SHOWN.with(|s| {
-            let mut s = s.borrow_mut();
-            let s = s.as_mut()?;
-            let w = s.want?;
-            if current_index(panel, s.keys.len()) == Some(w) || s.tries == 0 {
-                s.want = None;
-                return None;
-            }
-            s.tries -= 1;
-            Some(w)
-        });
-        if let Some(w) = again {
-            let _: () = unsafe { msg_send![panel, setCurrentPreviewItemIndex: w as isize] };
+        let Some(Some((w, tries, n))) = peek(|s| s.as_ref().and_then(|s| s.want.map(|w| (w, s.tries, s.keys.len())))) else {
             report_current(panel);
-            let ctrl = CONTROLLER.with(|c| c.borrow().clone());
-            if let Some(ctrl) = ctrl {
-                let obj: &AnyObject = &ctrl;
-                let _: () = unsafe { msg_send![obj, performSelector: sel!(peregrineReassertIndex:), withObject: panel, afterDelay: 0.05f64] };
-            }
-        } else {
+            return;
+        };
+        if current_index(panel, n) == Some(w) || tries == 0 {
+            poke(|s| {
+                if let Some(s) = s.as_mut() {
+                    s.want = None;
+                }
+            });
             report_current(panel);
+            return;
         }
+        poke(|s| {
+            if let Some(s) = s.as_mut() {
+                s.tries = s.tries.saturating_sub(1);
+            }
+        });
+        let _: () = unsafe { msg_send![panel, setCurrentPreviewItemIndex: w as isize] };
+        report_current(panel);
+        schedule(panel, sel!(peregrineReassertIndex:), 0.05);
     }
 
     /// Report the panel's current item when it changed.
     fn report_current(panel: &AnyObject) {
-        let ev = SHOWN.with(|s| {
-            let mut s = s.borrow_mut();
+        let Some(Some(n)) = peek(|s| s.as_ref().map(|s| s.keys.len())) else { return };
+        // Asked of the panel before the set is borrowed: the getter may call back into us.
+        let Some(i) = current_index(panel, n) else { return };
+        let ev = poke(|s| {
             let s = s.as_mut()?;
-            let i = current_index(panel, s.keys.len())?;
+            if s.keys.len() != n {
+                return None; // the set changed under us
+            }
             match s.want {
                 // Still the previous position: not ours to report.
                 Some(w) if w != i => return None,
@@ -330,38 +430,45 @@ mod imp {
             }
             s.reported = Some(key.clone());
             Some((s.on_event.clone(), key))
-        });
+        })
+        .flatten();
         if let Some((cb, key)) = ev {
             cb(PanelEvent::Current(key));
         }
     }
 
-    /// The panel closed (or we lost it): report once, forget the set, make the asking window
-    /// key again.
-    fn finish() {
-        let Some(s) = SHOWN.with(|s| s.borrow_mut().take()) else { return };
-        let key = s.keys.get(s.index).cloned().unwrap_or_default();
-        if let Some(w) = &s.window
-            && w.isVisible()
+    /// The panel closed (or we lost it): report once, forget the set, let go of a panel we drove
+    /// directly. `refocus`: our own close, so the main window is made key again (not when AppKit
+    /// ended control, e.g. because another window became key). Returns whether a set was
+    /// showing.
+    fn finish(refocus: bool) -> bool {
+        let Some(Some(s)) = poke(|s| s.take()) else { return false };
+        if panel_exists()
+            && let Some(panel) = shared_panel()
         {
-            w.makeKeyAndOrderFront(None);
+            detach_if_uncontrolled(&panel);
         }
-        (s.on_event)(PanelEvent::Closed(key));
+        if refocus && s.window.isVisible() {
+            s.window.makeKeyAndOrderFront(None);
+        }
+        (s.on_event)(PanelEvent::Closed(s.current_key()));
+        true
     }
 
     fn hide(panel: &AnyObject) {
-        let visible: bool = unsafe { msg_send![panel, isVisible] };
-        if visible {
+        if is_visible(panel) {
+            CLOSING.set(true);
             let _: () = unsafe { msg_send![panel, orderOut: std::ptr::null::<AnyObject>()] };
+            CLOSING.set(false);
         }
-        finish();
+        finish(true);
     }
 
-    // ---- the controller methods, added to the asking window's class ---------------------
+    // ---- the controller methods, added to TaoWindow -------------------------------------
 
     /// `- (BOOL)acceptsPreviewPanelControl:(QLPreviewPanel *)panel`: only while we have a set.
     unsafe extern "C-unwind" fn accepts_control(_this: *mut AnyObject, _cmd: Sel, _panel: *mut AnyObject) -> Bool {
-        let yes = SHOWN.with(|s| s.borrow().is_some());
+        let yes = peek(|s| s.is_some()).unwrap_or(false);
         log::debug!("quicklook: acceptsPreviewPanelControl -> {yes}");
         Bool::new(yes)
     }
@@ -375,48 +482,57 @@ mod imp {
         attach(mtm, panel);
     }
 
-    /// `- (void)endPreviewPanelControl:(QLPreviewPanel *)panel`
+    /// `- (void)endPreviewPanelControl:(QLPreviewPanel *)panel`. When AppKit ends control
+    /// without the panel closing (the main window closed or hid, another window became key),
+    /// the panel is ordered out on the next turn, so no empty panel is left on screen.
     unsafe extern "C-unwind" fn end_control(_this: *mut AnyObject, _cmd: Sel, panel: *mut AnyObject) {
         log::debug!("quicklook: endPreviewPanelControl");
         // SAFETY: AppKit passes the live shared panel.
-        if let Some(panel) = unsafe { panel.as_ref() } {
+        let panel = unsafe { panel.as_ref() };
+        if let Some(panel) = panel {
             detach(panel);
         }
-        finish();
+        let ours = CLOSING.get();
+        let had = finish(ours);
+        if had
+            && !ours
+            && let Some(panel) = panel
+            && is_visible(panel)
+        {
+            schedule(panel, sel!(peregrineOrderOutIfIdle:), 0.0);
+        }
     }
 
     /// Hand the panel our data source and delegate, observe its index, open it on our item.
     fn attach(mtm: MainThreadMarker, panel: &AnyObject) {
-        let ctrl = controller(mtm);
+        let Some(ctrl) = controller(mtm) else { return };
         let obj: &AnyObject = &ctrl;
         unsafe {
             let _: () = msg_send![panel, setDataSource: obj];
             let _: () = msg_send![panel, setDelegate: obj];
         }
-        let observing = OBSERVED.with(|o| o.borrow().is_some());
+        let observing = OBSERVED.try_with(|o| o.borrow().is_some()).unwrap_or(true);
         if !observing {
             let path = NSString::from_str(KVO_PATH);
             // NSKeyValueObservingOptionNew = 1; removed in `detach`.
             let _: () = unsafe { msg_send![panel, addObserver: obj, forKeyPath: &*path, options: 1usize, context: std::ptr::null_mut::<c_void>()] };
             // SAFETY: retain the panel we observe so the observer is removed from the same one.
             let retained: Option<Retained<AnyObject>> = unsafe { Retained::retain(panel as *const AnyObject as *mut AnyObject) };
-            OBSERVED.with(|o| *o.borrow_mut() = retained);
+            let _ = OBSERVED.try_with(|o| *o.borrow_mut() = retained);
         }
         let _: () = unsafe { msg_send![panel, reloadData] };
-        let i = SHOWN.with(|s| s.borrow().as_ref().map(|s| s.index));
-        if let Some(i) = i {
+        if let Some(Some(i)) = peek(|s| s.as_ref().map(|s| s.index)) {
             go_to(panel, i);
         }
     }
 
     fn detach(panel: &AnyObject) {
-        if let Some(obs) = OBSERVED.with(|o| o.borrow_mut().take()) {
-            let ctrl = CONTROLLER.with(|c| c.borrow().clone());
-            if let Some(ctrl) = ctrl {
-                let obj: &AnyObject = &ctrl;
-                let path = NSString::from_str(KVO_PATH);
-                let _: () = unsafe { msg_send![&*obs, removeObserver: obj, forKeyPath: &*path] };
-            }
+        if let Some(obs) = OBSERVED.try_with(|o| o.borrow_mut().take()).ok().flatten()
+            && let Some(ctrl) = controller_ref()
+        {
+            let obj: &AnyObject = &ctrl;
+            let path = NSString::from_str(KVO_PATH);
+            let _: () = unsafe { msg_send![&*obs, removeObserver: obj, forKeyPath: &*path] };
         }
         unsafe {
             let _: () = msg_send![panel, setDelegate: std::ptr::null::<AnyObject>()];
@@ -424,8 +540,17 @@ mod imp {
         }
     }
 
-    /// Teach the window's class the three controller methods (once per class).
-    fn patch_window_class(w: &NSWindow) {
+    /// A panel we drove directly (no controller in the responder chain): nothing ends our
+    /// control for us, so let go here.
+    fn detach_if_uncontrolled(panel: &AnyObject) {
+        if !has_controller(panel) && is_ours(panel) {
+            detach(panel);
+        }
+    }
+
+    /// Teach `TaoWindow` the three controller methods (once). Any other class is refused:
+    /// methods added to a class are there for the life of the process, for every window of it.
+    fn patch_window_class(w: &NSWindow) -> Result<(), String> {
         let obj: &AnyObject = w.as_ref();
         let mut cls: &AnyClass = obj.class();
         // Key-value observing swaps in an `NSKVONotifying_` subclass: teach the real class.
@@ -434,9 +559,11 @@ mod imp {
         {
             cls = sup;
         }
-        let id = cls as *const AnyClass as usize;
-        if PATCHED.with(|p| p.borrow().contains(&id)) {
-            return;
+        if cls.name().to_bytes() != WINDOW_CLASS.as_bytes() {
+            return Err(format!("the asking window is a {}, not the main window", cls.name().to_string_lossy()));
+        }
+        if PATCHED.get() {
+            return Ok(());
         }
         let bool_enc = CString::new(format!("{}@:@", Bool::ENCODING)).expect("encoding");
         let cls_mut = cls as *const AnyClass as *mut AnyClass;
@@ -457,152 +584,95 @@ mod imp {
             }
         }
         log::debug!("quicklook: controller methods on {}", cls.name().to_string_lossy());
-        PATCHED.with(|p| p.borrow_mut().push(id));
+        PATCHED.set(true);
+        Ok(())
     }
 
-    /// Show `set` in the panel (main thread). A new set replaces the one showing. Errors when
-    /// Quick Look is not available: the caller then opens the file in its app.
-    pub fn show(set: PanelSet, on_event: impl Fn(PanelEvent) + 'static) -> Result<(), String> {
+    /// Show `set` in the panel (main thread), for the app's main window (`window`: Tauri's
+    /// `ns_window()` of it). A new set replaces the one showing. Errors when Quick Look is not
+    /// available: the caller then opens the file in its app. A set it replaced and could not
+    /// show is reported closed.
+    pub fn show(set: PanelSet, window: *mut c_void, on_event: impl Fn(PanelEvent) + 'static) -> Result<(), String> {
         let Some(mtm) = MainThreadMarker::new() else { return Err("not on the main thread".into()) };
         if set.keys.is_empty() || set.keys.len() != set.paths.len() {
             return Err("nothing to preview".into());
         }
+        // SAFETY: Tauri's `ns_window()` is the window's live NSWindow (main thread).
+        let Some(window) = (unsafe { Retained::retain(window as *mut NSWindow) }) else { return Err("no window".into()) };
+        patch_window_class(&window)?;
         let Some(panel) = shared_panel() else { return Err("Quick Look is not available".into()) };
+        let Some(ctrl) = controller(mtm) else { return Err("Quick Look is not available".into()) };
+        drop(ctrl);
         let mut urls = Vec::with_capacity(set.paths.len());
         for p in &set.paths {
             urls.push(NSURL::from_file_path(p).ok_or("bad file path")?);
         }
-        let app = NSApplication::sharedApplication(mtm);
-        let showing = SHOWN.with(|s| s.borrow().is_some());
-        let window = if showing {
-            SHOWN.with(|s| s.borrow().as_ref().and_then(|s| s.window.clone()))
-        } else {
-            app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().iter().find(|w| w.isVisible() && w.canBecomeMainWindow()))
-        };
-        let Some(window) = window else { return Err("no window".into()) };
-        patch_window_class(&window);
-        let new = Shown { keys: set.keys, urls, index: set.index, reported: None, want: Some(set.index), tries: 0, on_event: Rc::new(on_event), window: Some(window) };
-        let old = SHOWN.with(|s| s.borrow_mut().replace(new));
-        // A set replaced while showing: the old one is not "closed" (the panel stays), so its
-        // callback is just dropped.
-        drop(old);
-        let ours = {
-            let ds: *const AnyObject = unsafe { msg_send![&*panel, dataSource] };
-            let ctrl = controller(mtm);
-            std::ptr::eq(ds, &*ctrl as *const Controller as *const AnyObject)
-        };
-        let visible: bool = unsafe { msg_send![&*panel, isVisible] };
-        if ours && visible {
-            let _: () = unsafe { msg_send![&*panel, reloadData] };
-            let i = SHOWN.with(|s| s.borrow().as_ref().map_or(0, |s| s.index));
-            go_to(&panel, i);
+        let new = Shown { keys: set.keys, urls, index: set.index, reported: None, want: Some(set.index), tries: 0, on_event: Rc::new(on_event), window };
+        let Some(old) = poke(|s| s.replace(new)) else { return Err("Quick Look is busy".into()) };
+        match present(&panel, mtm) {
+            Ok(()) => {
+                // A set replaced while showing is not "closed" (the panel stays, and the new
+                // set's current item is reported instead).
+                drop(old);
+                Ok(())
+            }
+            Err(e) => {
+                // Forget the new set first, so the close below reports nothing for it.
+                poke(|s| s.take());
+                if is_visible(&panel) {
+                    let _: () = unsafe { msg_send![&*panel, orderOut: std::ptr::null::<AnyObject>()] };
+                }
+                detach_if_uncontrolled(&panel);
+                if let Some(old) = old {
+                    (old.on_event)(PanelEvent::Closed(old.current_key()));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Put the panel up on the set just stored.
+    fn present(panel: &AnyObject, mtm: MainThreadMarker) -> Result<(), String> {
+        if is_ours(panel) && is_visible(panel) {
+            // Same panel, new set: reload in place.
+            let _: () = unsafe { msg_send![panel, reloadData] };
+            if let Some(Some(i)) = peek(|s| s.as_ref().map(|s| s.index)) {
+                go_to(panel, i);
+            }
             return Ok(());
         }
         unsafe {
-            let _: () = msg_send![&*panel, updateController];
-            let _: () = msg_send![&*panel, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+            let _: () = msg_send![panel, updateController];
+            let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
         }
-        let ctrl = controller(mtm);
-        let mut ds: *const AnyObject = unsafe { msg_send![&*panel, dataSource] };
-        let owner: Option<Retained<AnyObject>> = unsafe { msg_send![&*panel, currentController] };
+        let owner: Option<Retained<AnyObject>> = unsafe { msg_send![panel, currentController] };
         log::debug!(
-            "quicklook: controller {:?}, key window {}, main window {}, ours {}",
+            "quicklook: controller {:?}, ours {}",
             owner.as_ref().map(|o| o.class().name().to_string_lossy().into_owned()),
-            app.keyWindow().is_some(),
-            app.mainWindow().is_some(),
-            std::ptr::eq(ds, &*ctrl as *const Controller as *const AnyObject)
+            is_ours(panel)
         );
-        if owner.is_none() && !std::ptr::eq(ds, &*ctrl as *const Controller as *const AnyObject) {
+        if owner.is_none() && !is_ours(panel) {
             // Nobody in the responder chain took the panel (no key or main window, e.g. the app
             // is not active): drive it directly, as its own documentation allows for a panel
             // without a controller.
-            attach(mtm, &panel);
-            ds = unsafe { msg_send![&*panel, dataSource] };
+            log::debug!("quicklook: no controller in the responder chain: attaching directly");
+            attach(mtm, panel);
         }
-        if !std::ptr::eq(ds, &*ctrl as *const Controller as *const AnyObject) {
+        if !is_ours(panel) {
             // Another responder took the panel: don't fight over it.
-            let _: () = unsafe { msg_send![&*panel, orderOut: std::ptr::null::<AnyObject>()] };
-            SHOWN.with(|s| s.borrow_mut().take());
             return Err("Quick Look did not take the preview".into());
         }
         // Still our controller from an earlier preview (no new begin): load the new set.
-        let _: () = unsafe { msg_send![&*panel, reloadData] };
-        let i = SHOWN.with(|s| s.borrow().as_ref().map_or(0, |s| s.index));
-        go_to(&panel, i);
+        let _: () = unsafe { msg_send![panel, reloadData] };
+        if let Some(Some(i)) = peek(|s| s.as_ref().map(|s| s.index)) {
+            go_to(panel, i);
+        }
         Ok(())
-    }
-
-    /// Debug self-test helpers (main thread): keep the panel up while the app is in the
-    /// background, send it a key as if typed, and its window number for `screencapture -l`.
-    #[cfg(debug_assertions)]
-    pub fn debug_prepare() {
-        if let Some(panel) = shared_panel() {
-            let _: () = unsafe { msg_send![&*panel, setHidesOnDeactivate: false] };
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn debug_key(key_code: u16, chars: &str) {
-        let Some(panel) = shared_panel() else { return };
-        let n: isize = unsafe { msg_send![&*panel, windowNumber] };
-        let s = NSString::from_str(chars);
-        let cls = NSEvent::class();
-        let ev: Option<Retained<NSEvent>> = unsafe {
-            msg_send![cls, keyEventWithType: NSEventType::KeyDown, location: objc2_foundation::NSPoint::new(0.0, 0.0), modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: n, context: std::ptr::null::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: key_code]
-        };
-        if let Some(ev) = ev {
-            let _: () = unsafe { msg_send![&*panel, sendEvent: &*ev] };
-        }
-    }
-
-    /// Write the panel's window to `path` as PNG (an app may capture its own windows).
-    #[cfg(debug_assertions)]
-    pub fn debug_capture(path: &std::path::Path) -> Result<(), String> {
-        type CreateImage = unsafe extern "C" fn(CgRect, u32, u32, u32) -> *const c_void;
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct CgRect(f64, f64, f64, f64);
-        unsafe extern "C" {
-            fn CFRelease(p: *const c_void);
-        }
-        let panel = shared_panel().ok_or("no panel")?;
-        let n: isize = unsafe { msg_send![&*panel, windowNumber] };
-        let f = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) };
-        if f.is_null() {
-            return Err("CGWindowListCreateImage missing".into());
-        }
-        let create: CreateImage = unsafe { std::mem::transmute(f) };
-        // CGRectNull, kCGWindowListOptionIncludingWindow, kCGWindowImageBoundsIgnoreFraming.
-        let img = unsafe { create(CgRect(f64::INFINITY, f64::INFINITY, 0.0, 0.0), 8, n as u32, 1) };
-        if img.is_null() {
-            return Err("no image".into());
-        }
-        let cls = AnyClass::get(c"NSBitmapImageRep").ok_or("no NSBitmapImageRep")?;
-        let rep: Option<Retained<AnyObject>> = unsafe { msg_send![msg_send![cls, alloc], initWithCGImage: img] };
-        unsafe { CFRelease(img) };
-        let rep = rep.ok_or("no rep")?;
-        // NSBitmapImageFileTypePNG = 4.
-        let data: Option<Retained<AnyObject>> = unsafe { msg_send![&*rep, representationUsingType: 4usize, properties: &*objc2_foundation::NSDictionary::<NSString, AnyObject>::new()] };
-        let data = data.ok_or("no png")?;
-        let p = NSString::from_str(&path.to_string_lossy());
-        let ok: bool = unsafe { msg_send![&*data, writeToFile: &*p, atomically: true] };
-        if ok { Ok(()) } else { Err("write failed".into()) }
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn debug_panel() -> Option<(isize, bool)> {
-        if !panel_exists() {
-            return None;
-        }
-        let panel = shared_panel()?;
-        let n: isize = unsafe { msg_send![&*panel, windowNumber] };
-        let v: bool = unsafe { msg_send![&*panel, isVisible] };
-        Some((n, v))
     }
 
     /// Close the panel if it is showing our files (main thread).
     pub fn close() {
-        if MainThreadMarker::new().is_none() || SHOWN.with(|s| s.borrow().is_none()) {
+        if MainThreadMarker::new().is_none() || peek(|s| s.is_none()).unwrap_or(true) {
             return;
         }
         if panel_exists()
@@ -610,8 +680,48 @@ mod imp {
         {
             hide(&panel);
         } else {
-            finish();
+            finish(true);
         }
+    }
+
+    /// Load QuickLookUI and make the panel ahead of the first preview (main thread, idle).
+    pub fn prewarm() {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let ok = shared_panel().is_some();
+        log::debug!("quicklook: prewarmed ({ok}) in {:?}", t.elapsed());
+    }
+
+    /// Quitting (main thread): close the panel and let go of it before thread-locals go.
+    pub fn shutdown() {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        close();
+        if panel_exists()
+            && let Some(panel) = shared_panel()
+            && is_ours(&panel)
+        {
+            detach(&panel);
+        }
+    }
+
+    /// Whether the system's type for `ext` is audio or video (`public.audiovisual-content`).
+    pub fn uttype_is_media(ext: &str) -> bool {
+        let Some(cls) = AnyClass::get(c"UTType") else { return false };
+        objc2::rc::autoreleasepool(|_| {
+            let e = NSString::from_str(ext);
+            let av = NSString::from_str("public.audiovisual-content");
+            // SAFETY: UTType class methods; nil when unknown.
+            let t: Option<Retained<AnyObject>> = unsafe { msg_send![cls, typeWithFilenameExtension: &*e] };
+            let base: Option<Retained<AnyObject>> = unsafe { msg_send![cls, typeWithIdentifier: &*av] };
+            match (t, base) {
+                (Some(t), Some(base)) => unsafe { msg_send![&*t, conformsToType: &*base] },
+                _ => false,
+            }
+        })
     }
 }
 
@@ -653,15 +763,27 @@ mod tests {
         assert_eq!(step(0, 0, true), 0);
     }
 
+    #[test]
+    fn audio_and_video_never_go_to_the_panel() {
+        for f in ["clip.mp4", "Clip.MOV", "a.m4v", "voice.m4a", "song.mp3", "memo.wav", "x.webm", "a.aiff", "a.caf"] {
+            assert!(plays_media(Path::new(f)), "{f}");
+        }
+        for f in ["invoice.pdf", "photo.png", "picture.JPG", "a.heic", "a.gif", "Q3.xlsx", "notes.txt", "noext", "a.docx", ".mp4"] {
+            assert!(!plays_media(Path::new(f)), "{f}");
+        }
+    }
+
     /// The guard behind the fallback: off the main thread (or without the panel) `show` refuses
     /// instead of touching AppKit, and the caller opens the file in its app.
     #[cfg(target_os = "macos")]
     #[test]
     fn show_refuses_off_the_main_thread() {
         let set = PanelSet::build(vec![e("a", Some("/tmp/a.pdf"))], 0).unwrap();
-        let r = std::thread::spawn(move || show(set, |_| {})).join().unwrap();
+        let r = std::thread::spawn(move || show(set, std::ptr::null_mut(), |_| {})).join().unwrap();
         assert_eq!(r, Err("not on the main thread".to_string()));
         std::thread::spawn(close).join().unwrap(); // a no-op, no panic
+        std::thread::spawn(shutdown).join().unwrap();
+        std::thread::spawn(prewarm).join().unwrap();
     }
 
     #[test]
