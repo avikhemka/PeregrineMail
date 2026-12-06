@@ -221,6 +221,8 @@ pub fn run() {
             );
             reading.listen(app.handle());
             reading.sweep_cache();
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            reading.debug_quicklook_selftest();
             let trust = reading.clone();
             app.manage(reading);
             let wf_wake = workflow.clone();

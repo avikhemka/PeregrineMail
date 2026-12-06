@@ -17,6 +17,7 @@ pub mod images;
 pub mod invite;
 pub mod net;
 pub mod notify;
+pub mod quicklook;
 pub mod trust;
 pub mod unsub;
 #[cfg(test)]
@@ -81,6 +82,10 @@ pub fn folder_path(s: &str) -> Option<PathBuf> {
 /// Where the read-only, quarantined copies for preview and open live (§3.4).
 pub fn attachment_cache_root(app: &AppHandle) -> PathBuf {
     use tauri::Manager;
+    // A dev / fixture home (PEREGRINE_HOME) keeps its copies with it, off the real app's cache.
+    if let Some(home) = std::env::var_os("PEREGRINE_HOME") {
+        return PathBuf::from(home).join("cache").join("Attachments");
+    }
     app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("Peregrine")).join("Attachments")
 }
 
@@ -175,8 +180,8 @@ pub struct Reading {
     /// Accounts that reached `idle` since launch (first sync done).
     ready: Mutex<HashSet<String>>,
     seen: Mutex<HashSet<String>>,
-    /// Running `qlmanage -p` (current item key, child).
-    quicklook: Mutex<Option<(String, std::process::Child)>>,
+    /// The item key the Quick Look panel shows (§3.1), kept by the panel's own events.
+    quicklook: Arc<Mutex<Option<String>>>,
     /// The token of the preview being prepared (§3.1); None once closed.
     preview_token: Mutex<Option<String>>,
     /// Files being fetched (one waiter per file).
@@ -241,7 +246,7 @@ impl Reading {
             started_at: crate::appdb::now_unix(),
             ready: Mutex::new(HashSet::new()),
             seen: Mutex::new(HashSet::new()),
-            quicklook: Mutex::new(None),
+            quicklook: Arc::new(Mutex::new(None)),
             preview_token: Mutex::new(None),
             inflight: Mutex::new(HashSet::new()),
             invites: invite::Cache::default(),
@@ -783,38 +788,34 @@ impl Reading {
         tauri_plugin_opener::reveal_item_in_dir(&p).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    /// Quick Look over a set of files (§3.1), opened at `index`. Calling it again for the file
-    /// that is showing closes the preview. Waits only for the current file's download; other
-    /// files not on disk yet are left out of this preview. `token` ties a waiting preview to
-    /// the conversation that asked: `preview_close` (or a newer call) drops it, so nothing pops
-    /// up after the owner moved on. Returns whether a preview is now showing.
+    /// Quick Look over a set of files (§3.1), opened at `index`, in the system panel inside the
+    /// app. Calling it again for the file that is showing closes the preview. Waits only for the
+    /// current file's download; other files not on disk yet are left out of this preview (and
+    /// asked for). `token` ties a waiting preview to the conversation that asked:
+    /// `preview_close` (or a newer call) drops it, so nothing pops up after the owner moved on.
+    /// Returns whether a preview is now showing. If the panel can't be shown, the file opens in
+    /// its own app instead (false).
     pub async fn preview(&self, items: Vec<PreviewSource>, index: usize, token: String) -> Result<bool> {
         let Some(cur) = items.get(index).cloned() else { bail!("nothing to preview") };
-        {
-            let mut q = self.quicklook.lock();
-            if let Some((id, mut child)) = q.take() {
-                let running = matches!(child.try_wait(), Ok(None));
-                let _ = child.kill();
-                let _ = child.wait();
-                if running && id == cur.key() {
-                    *self.preview_token.lock() = None;
-                    return Ok(false);
-                }
-            }
+        if self.quicklook.lock().as_deref() == Some(cur.key().as_str()) {
+            self.preview_close();
+            return Ok(false);
         }
         *self.preview_token.lock() = Some(token.clone());
-        // The current file first (downloading if needed), then every other one already local.
+        // The current file (downloading if needed), then every other one already local.
         let first = self.preview_path(&cur, true).await?;
-        let mut paths = vec![first];
-        let n = items.len();
-        // Quick Look opens on its first path, so the set starts at the current file and wraps.
+        let mut entries: Vec<(String, Option<PathBuf>)> = Vec::with_capacity(items.len());
         let mut missing: Vec<(String, String)> = Vec::new();
-        for k in 1..n {
-            let it = &items[(index + k) % n];
+        for (k, it) in items.iter().enumerate() {
+            if k == index {
+                entries.push((it.key(), Some(first.clone())));
+                continue;
+            }
             match self.preview_path(it, false).await {
-                Ok(p) => paths.push(p),
+                Ok(p) => entries.push((it.key(), Some(p))),
                 // Not downloaded yet: ask for it, so it is in the next preview.
                 Err(_) => {
+                    entries.push((it.key(), None));
                     if let PreviewSource::File { id } = it
                         && let Ok(info) = self.file_info(id)
                     {
@@ -831,36 +832,73 @@ impl Reading {
         if self.preview_token.lock().as_deref() != Some(token.as_str()) {
             return Ok(false); // cancelled while downloading
         }
-        // `qlmanage` launched from the app crashes on macOS 27 for images (MediaAnalysis), PDFs and
-        // media (Movie.qldisplay / AVKit): open the file in its own app until the in-process
-        // Quick Look panel replaces it.
-        if !cfg!(target_os = "macos") || !QLMANAGE_ENABLED {
-            tauri_plugin_opener::open_path(&paths[0], None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
-            return Ok(false);
+        let set = quicklook::PanelSet::build(entries, index).context("nothing to preview")?;
+        match self.show_panel(set).await {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                log::warn!("reading: Quick Look panel not shown ({e}); opening the file instead");
+                #[cfg(debug_assertions)]
+                if std::env::var_os("PEREGRINE_DEBUG_QL").is_some() {
+                    return Ok(false); // the self-test never opens other apps
+                }
+                tauri_plugin_opener::open_path(&first, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(false)
+            }
         }
-        // `qlmanage -p` with every path: its own ← / → step through them ("n of m").
-        let child = std::process::Command::new("/usr/bin/qlmanage")
-            .arg("-p")
-            .args(&paths)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("Quick Look is not available")?;
-        *self.quicklook.lock() = Some((cur.key(), child));
-        Ok(true)
     }
 
-    /// Resolve one preview item to a local path. `wait`: download it if needed (the current
-    /// item); otherwise only a file already on disk.
+    /// Put `set` in the Quick Look panel (main thread) and wait until it is up.
+    #[cfg(target_os = "macos")]
+    async fn show_panel(&self, set: quicklook::PanelSet) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let showing = self.quicklook.clone();
+        let app = self.app.clone();
+        let key = set.current_key().to_string();
+        let started = Instant::now();
+        self.app
+            .run_on_main_thread(move || {
+                let mirror = showing.clone();
+                let r = quicklook::show(set, move |ev| match ev {
+                    quicklook::PanelEvent::Current(key) => {
+                        log::debug!("reading: Quick Look current {key}");
+                        *mirror.lock() = Some(key.clone());
+                        let _ = app.emit("preview:current", serde_json::json!({ "key": key }));
+                    }
+                    quicklook::PanelEvent::Closed(key) => {
+                        log::debug!("reading: Quick Look closed {key}");
+                        *mirror.lock() = None;
+                        let _ = app.emit("preview:closed", serde_json::json!({ "key": key }));
+                    }
+                });
+                if r.is_ok() {
+                    *showing.lock() = Some(key);
+                }
+                let _ = tx.send(r);
+            })
+            .map_err(|e| e.to_string())?;
+        let r = rx.await.map_err(|_| "the main thread dropped the preview".to_string())?;
+        log::debug!("reading: Quick Look panel up in {:?}", started.elapsed());
+        r
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn show_panel(&self, _set: quicklook::PanelSet) -> Result<(), String> {
+        Err("Quick Look is macOS only".into())
+    }
+
+    /// Resolve one preview item to its read-only, quarantined cache copy (§3.4), never the
+    /// engine's file. `wait`: download it if needed (the current item); otherwise only a file
+    /// already on disk.
     async fn preview_path(&self, it: &PreviewSource, wait: bool) -> Result<PathBuf> {
         match it {
-            PreviewSource::Path { path, .. } => {
+            PreviewSource::Path { key, path } => {
                 let p = PathBuf::from(path);
                 if !p.starts_with(&self.files_root) || !p.is_file() {
                     bail!("the attachment is not on disk");
                 }
-                Ok(p)
+                let info = draft_file_info(key, &p)?;
+                let root = self.cache_root();
+                tokio::task::spawn_blocking(move || export::materialize(&root, &info, &p)).await?
             }
             PreviewSource::File { id } => {
                 if wait {
@@ -877,12 +915,91 @@ impl Reading {
         }
     }
 
+    /// Debug builds: `PEREGRINE_DEBUG_QL=<file id>,<file id>,…` drives the real Quick Look path
+    /// a few seconds after launch (open, the panel's own ← / →, Space, the toggle, close) and logs
+    /// each step; `PEREGRINE_DEBUG_QL_SHOTS=<dir>` also captures the panel at each step.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    pub fn debug_quicklook_selftest(self: &Arc<Self>) {
+        let Ok(ids) = std::env::var("PEREGRINE_DEBUG_QL") else { return };
+        let shots = std::env::var_os("PEREGRINE_DEBUG_QL_SHOTS").map(PathBuf::from);
+        let items: Vec<PreviewSource> = ids.split(',').filter(|s| !s.is_empty()).map(|id| PreviewSource::File { id: id.to_string() }).collect();
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let app = me.app.clone();
+            let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
+            let main = |f: Box<dyn FnOnce() + Send>| {
+                let _ = app.run_on_main_thread(f);
+            };
+            let showing = me.quicklook.clone();
+            let shot = |name: &'static str| {
+                let shots = shots.clone();
+                let showing = showing.clone();
+                let app = app.clone();
+                async move {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = tx.send(quicklook::debug_panel());
+                    });
+                    let p = rx.await.ok().flatten();
+                    log::info!("qlselftest: {name}: panel {p:?}, showing {:?}", showing.lock().clone());
+                    if let (Some(dir), Some((_, true))) = (shots, p) {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let out = dir.join(format!("{name}.png"));
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        let _ = app.run_on_main_thread(move || {
+                            let _ = tx.send(quicklook::debug_capture(&out));
+                        });
+                        log::info!("qlselftest: {name}: capture {:?}", rx.await);
+                    }
+                }
+            };
+            let step: u64 = std::env::var("PEREGRINE_DEBUG_QL_STEP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
+            pause(4000).await;
+            main(Box::new(quicklook::debug_prepare));
+            let n = items.len();
+            log::info!("qlselftest: preview({n} items, index 1) -> {:?}", me.preview(items.clone(), 1, "q1".into()).await);
+            pause(step).await;
+            shot("1-open-index1").await;
+            for (i, (code, ch, label)) in [(124u16, "\u{f703}", "2-right"), (124, "\u{f703}", "3-right"), (124, "\u{f703}", "4-right"), (124, "\u{f703}", "5-right-wrap"), (123, "\u{f702}", "6-left-wrap")].into_iter().enumerate() {
+                let _ = i;
+                main(Box::new(move || quicklook::debug_key(code, ch)));
+                pause(step).await;
+                shot(label).await;
+            }
+            main(Box::new(|| quicklook::debug_key(49, " ")));
+            pause(1500).await;
+            shot("7-after-space").await;
+            log::info!("qlselftest: preview(index 3) -> {:?}", me.preview(items.clone(), 3, "q2".into()).await);
+            pause(step).await;
+            shot("8-media").await;
+            log::info!("qlselftest: preview(index 3 again: toggle) -> {:?}", me.preview(items.clone(), 3, "q3".into()).await);
+            pause(1500).await;
+            shot("9-after-toggle").await;
+            log::info!("qlselftest: preview(index 0) -> {:?}", me.preview(items.clone(), 0, "q4".into()).await);
+            pause(2000).await;
+            shot("10-png").await;
+            main(Box::new(|| quicklook::debug_key(53, "\u{1b}")));
+            pause(1500).await;
+            shot("11-after-esc").await;
+            log::info!("qlselftest: preview(index 2) -> {:?}", me.preview(items.clone(), 2, "q5".into()).await);
+            pause(step).await;
+            shot("12-jpeg").await;
+            me.preview_close();
+            pause(1500).await;
+            shot("13-after-close").await;
+            log::info!("qlselftest: done");
+        });
+    }
+
     /// Close Quick Look, and drop a preview still waiting on a download.
     pub fn preview_close(&self) {
         *self.preview_token.lock() = None;
-        if let Some((_, mut child)) = self.quicklook.lock().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if self.quicklook.lock().is_none() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Err(e) = self.app.run_on_main_thread(quicklook::close) {
+            log::warn!("reading: Quick Look not closed: {e}");
         }
     }
 
@@ -1099,5 +1216,40 @@ fn archive_thread(db: &Db, engine: &Supervisor, aid: &str, thread_id: &str) {
     }
 }
 
-/// `qlmanage -p` from the app crashes on macOS 27 (owner's crash reports, 6 Dec 2026): off.
-const QLMANAGE_ENABLED: bool = false;
+/// A cache identity for a draft attachment (`draft/attachment` key): a plain id the cache path
+/// accepts and the file's own name.
+fn draft_file_info(key: &str, path: &Path) -> Result<files::FileInfo> {
+    let id: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let filename = path.file_name().context("bad attachment path")?.to_string_lossy().into_owned();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    Ok(files::FileInfo {
+        id: format!("draft_{id}"),
+        account_id: String::new(),
+        message_id: String::new(),
+        filename,
+        local_filename: None,
+        size,
+        content_type: String::new(),
+    })
+}
+
+#[cfg(test)]
+mod draft_preview_tests {
+    use super::*;
+
+    #[test]
+    fn draft_copy_identity_is_a_plain_id_with_the_files_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Q3 report.xlsx");
+        std::fs::write(&p, b"12345").unwrap();
+        let info = draft_file_info("d1/../a:b", &p).unwrap();
+        assert_eq!(info.id, "draft_d1____a_b");
+        assert_eq!(info.filename, "Q3 report.xlsx");
+        assert_eq!(info.size, 5);
+        // The copy lands under the cache, never next to the draft's own file.
+        let cache = dir.path().join("cache");
+        let copy = export::materialize(&cache, &info, &p).unwrap();
+        assert!(copy.starts_with(&cache));
+        assert_eq!(copy.file_name().unwrap(), "Q3 report.xlsx");
+    }
+}

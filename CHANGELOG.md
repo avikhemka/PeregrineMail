@@ -5,6 +5,11 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### Improved
+- `Space` on an attachment opens it in Quick Look inside Peregrine again, the same preview Finder uses, and it no longer crashes. Use `←` and `→` in the preview to step through every attachment in the conversation, with the attachment you're on following along; `Space` or `Esc` closes it and puts you back where you were. Videos and audio play right in the preview too. (#36)
+
 ## 0.3.1 — 6 Dec 2026
 
 ### Fixed
