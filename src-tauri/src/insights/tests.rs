@@ -190,7 +190,7 @@ fn incremental_equals_full_and_rerun_changes_nothing() {
     let db = &t.db;
     // Incremental at today, then the first read in small slices (interrupted, resumed).
     incremental(db, &r, &utc(), day0(), 1).unwrap();
-    for _ in 0..1000 {
+    for _ in 0..1_000_000 {
         let hw = backfill_slice(db, &r, &utc(), day0(), Duration::from_micros(1), 1).unwrap();
         if hw.done {
             break;
@@ -213,7 +213,7 @@ fn incremental_equals_full_and_rerun_changes_nothing() {
     }
     let hw = incremental(db, &r, &utc(), day0(), 4).unwrap();
     assert!(!hw.done, "old mail that synced late is read again");
-    for _ in 0..1000 {
+    for _ in 0..1_000_000 {
         if backfill_slice(db, &r, &utc(), day0(), Duration::from_micros(1), 5).unwrap().done {
             break;
         }

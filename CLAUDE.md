@@ -65,6 +65,28 @@ CARGO_TARGET_DIRs. Homebrew python3 on this machine prints nothing; use /usr/bin
 
 Status and hand-off: docs/STATUS.md. How long CI, builds and test scripts take: docs/automation-timings.md. Contracts: docs/m1-design.md.
 
+## Shipping (never let a release sit)
+
+A green PR to an installed app takes about 35 minutes (docs/automation-timings.md), so lost
+time comes from waiting, not from work. These rules exist because a release queue once sat
+failed for hours while only the head of the queue was watched.
+
+- Watch the CI of every open PR, not only the next one to merge. Check all of them at least
+  every 15 minutes while any is running (`gh pr checks <N>` for each). A failure on any PR is
+  worked on at once, even if that PR is not next in line.
+- A cancelled CI run counts as a failure: re-run it at once (`gh run rerun <id>`) and find out
+  why it was cancelled.
+- Stacked PRs: when a later branch already contains the earlier ones, ship the top PR as one
+  release (its CHANGELOG keeps every version's section) instead of merging them one by one,
+  unless each needs to reach the owner separately. One CI cycle beats three.
+- Before pushing a merge, run the full e2e (`pnpm e2e:shortcuts -- --jobs 3 --coverage --build`)
+  in both engines on the exact merged tree, plus tsc, vitest and `cargo test --lib`.
+- A CI-only failure that passes locally is a timing bug in the test (or a real race): fix it
+  for good (wait for the UI to settle, widen timing windows) in the same pass. Never just re-run.
+- Two branches must not fix the same test in two different ways; when merging, keep one fix.
+- When reporting status, say what is blocked and since when. If something has been red for
+  more than 15 minutes without a fix in progress, say so first.
+
 ## Rules
 
 - Speed is the product: every common action under 50 ms (PRD §8). Budgets are tests.
