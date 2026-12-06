@@ -61,7 +61,7 @@ sidebar row.**
 
 | Entry | Detail |
 |---|---|
-| `G Y` | Command `go.insights`, title "Insights", palette group "Go to", rebindable. `g y` is free in `tests/e2e-shortcuts/inventory.json` (in use: `g ! # a d f h i l o s t`). Works in list, thread, split, search, think-later, snoozed, scheduled, drafts, sidebar and Focus's end card. Inert inside a Focus walk, while typing, in the composer, Settings, the palette, a confirm dialog and every chip context. |
+| `G Y` | Command `go.insights`, title "Insights", palette group "Go to", rebindable. `g y` is free in `tests/e2e-shortcuts/inventory.json` (in use: `g ! # a d f h i l o s t`). Works in list, thread, split, search, think-later, Reminders, scheduled, drafts, sidebar and Focus's end card. Inert inside a Focus walk, while typing, in the composer, Settings, the palette, a confirm dialog and every chip context. |
 | Palette | "Insights". Aliases: "stats", "progress", "time saved". |
 | D&F "Your week" popover | Last row "All insights `G Y`" (`data-cmd="go.insights"`). The sidebar Today line still opens Your week, as D&F says. |
 | Settings › Reading › Progress and celebration | Link "Open Insights". |
@@ -108,7 +108,8 @@ With `insights.enabled` off, the command, the palette entry and the popover row 
 ## 3. Cards
 
 Notation: **AC** = `activity_count`, **AD** = `activity_day`, **MD** = `mail_day` (§5.3).
-**Decisions** = AC kinds `done, trash, spam, moved, muted, snoozed, thinking`. "R" = follows the
+**Decisions** = AC kinds `done, trash, spam, moved, muted, snoozed, thinking` (`snoozed` is Remind
+me's stored kind: a reminder that took the conversation out of the inbox). "R" = follows the
 range switch. Days are local.
 
 ### Card 1. Time bought back (hero, R)

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::client::{self, Meter};
 use super::jobs::Job;
-use super::provider::{Effort, Provider};
+use super::provider::{Effort, Provider, Thinking};
 use super::spend::{self, Recorder};
 use super::{AiService, anthropic, context};
 use crate::types::{AiMessage, AiUsage, CmdError, CmdResult};
@@ -180,9 +180,11 @@ impl AiService {
         let (p, model) = self.writeup_model()?;
         let key = self.key(p)?.ok_or_else(|| err("no-key", "Add an AI key in Settings first."))?;
         let msgs = messages(payload);
+        // A few plain lines from numbers: no thinking (docs/ai-speed-and-cost.md §3.2), so the
+        // 4,096-token reply budget is never spent before the text.
         let req = match p {
             Provider::Openrouter => client::build_chat_request(&self.openrouter_base, &key, &model, &msgs, MAX_TOKENS, 0.3),
-            Provider::Anthropic => anthropic::build_request(&self.anthropic_base, &key, &model, &msgs, anthropic::max_tokens_for(None).min(4096), Some(Effort::Low), false),
+            Provider::Anthropic => anthropic::build_request(&self.anthropic_base, &key, &model, &msgs, anthropic::max_tokens_for(None).min(4096), Some(Effort::Low), false, Thinking::Off),
         };
         let rec = Recorder {
             db: self.appdb().ok(),

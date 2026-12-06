@@ -163,7 +163,29 @@ export function jobChoice(status: AiStatus | null, p: AiProvider, job: AiJob): s
 export function jobModel(status: AiStatus | null, p: AiProvider, job: AiJob): string | null {
   const c = jobChoice(status, p, job);
   if (c && !status?.providers?.[p]?.staleJobs?.includes(job)) return c;
-  return providerStatus(status, p).defaultModel;
+  return recommendedModel(status, p, job) ?? providerStatus(status, p).defaultModel;
+}
+
+/** The preset's model for `job` on `p` while "Use recommended models" is on (else null). */
+export function recommendedModel(status: AiStatus | null, p: AiProvider, job: AiJob): string | null {
+  if (status?.modelPreset !== "recommended") return null;
+  return status.providers?.[p]?.recommended?.[job] ?? null;
+}
+
+/** Whether the provider has a recommended model for every job (the button is offered then). */
+export function canRecommend(status: AiStatus | null, p: AiProvider): boolean {
+  const r = status?.providers?.[p]?.recommended;
+  return !!r && AI_JOBS.every((j) => !!r[j.id]);
+}
+
+/** `ai_settings_set` input for "Use recommended models": the preset on, `p`'s entries cleared. */
+export function recommendedInput(p: AiProvider): AiSettingsInput {
+  return { ...resetJobModelsInput(p), modelPreset: "recommended" };
+}
+
+/** The input that puts back what "Use recommended models" replaced. */
+export function restoreInput(p: AiProvider, preset: AiStatus["modelPreset"], jobModels: Partial<Record<AiJob, string>>): AiSettingsInput {
+  return { jobModels: { ...resetJobModelsInput(p).jobModels, ...jobModels }, modelProvider: p, modelPreset: preset ?? "custom" };
 }
 
 export interface JobRow extends AiJobInfo {
@@ -173,6 +195,8 @@ export interface JobRow extends AiJobInfo {
   stale: boolean;
   /** The model shown (the chosen one, or the default when unset or stale). */
   model: AiModel | null;
+  /** The recommended model while the preset is on (null: off, or none for this provider). */
+  recommended: string | null;
 }
 
 /** The rows of "Model for each job". `models` (the provider's cached list) also flags a
@@ -183,7 +207,8 @@ export function jobRows(status: AiStatus | null, p: AiProvider, models: AiModel[
   return AI_JOBS.map((j) => {
     const chosen = jobChoice(status, p, j.id);
     const stale = !!chosen && (!!status?.providers?.[p]?.staleJobs?.includes(j.id) || (!!models?.length && !find(chosen)));
-    return { ...j, chosen, stale, model: find(stale ? def : (chosen ?? def)) };
+    const rec = recommendedModel(status, p, j.id);
+    return { ...j, chosen, stale, model: find(stale ? (rec ?? def) : (chosen ?? rec ?? def)), recommended: rec };
   });
 }
 

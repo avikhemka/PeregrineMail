@@ -132,6 +132,11 @@ function subscribe(l: Listener) {
   return () => listeners.delete(l);
 }
 
+/** A toast still on screen, by id (undefined once dismissed or expired). */
+export function liveToast(id: number): Toast | undefined {
+  return toasts.find((t) => t.id === id);
+}
+
 export function useToasts(): readonly Toast[] {
   return useSyncExternalStore(subscribe, () => toasts);
 }

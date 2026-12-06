@@ -9,7 +9,7 @@ import "./focus.css";
 import "../delight/delight.css";
 import { displayKeys, keymap } from "../../lib/keys";
 import type { FocusOrder, FocusSection } from "./api";
-import { batchChip, signalChips, type FocusSession } from "./session";
+import { batchChip, FocusSession, signalChips } from "./session";
 import { focusStore } from "./focusStore";
 import { monthName, sessionYear } from "./routing";
 import { copy, duration, reward, shortDay } from "../delight/copy";
@@ -199,7 +199,7 @@ export function FocusBar({ s, title, order, onOrder }: { s: FocusSession; title:
 const DECISIONS: { id: string; label: string; tip: string }[] = [
   { id: "compose.reply", label: "Reply", tip: "Reply; the next one opens when it is sent" },
   { id: "triage.archive", label: "Done", tip: "Mark done and go to the next" },
-  { id: "snooze.open", label: "Snooze", tip: "Snooze and go to the next" },
+  { id: "snooze.open", label: "Remind me", tip: "Remind me later and go to the next" },
   { id: "thinkLater.toggle", label: "Think later", tip: "Put it on the Think later pile and go to the next" },
   { id: "nav.down", label: "Skip", tip: "Leave it for now and go to the next" },
   { id: "focus.nextSection", label: "Next section", tip: "Skip the rest of this section" },
@@ -318,13 +318,7 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
   const baseline = useBaseline();
   const st = s.stats();
   const lvl = level();
-  const parts = [
-    st.done && `${st.done.toLocaleString("en-US")} done`,
-    st.replied && `${st.replied.toLocaleString("en-US")} replied`,
-    st.snoozed && `${st.snoozed.toLocaleString("en-US")} snoozed`,
-    st.thinking && `${st.thinking.toLocaleString("en-US")} to think about`,
-    st.inbox && `${st.inbox.toLocaleString("en-US")} back in the Inbox`,
-  ].filter(Boolean) as string[];
+  const parts = FocusSession.summary(st);
   const left = s.left();
   const skipped = s.skippedCount();
   const enter = keymap.keysFor("thread.open")[0];

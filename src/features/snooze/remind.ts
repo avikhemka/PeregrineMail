@@ -4,7 +4,7 @@
 // confirmed send, R13) or absolute (any other time: it keeps its time). Mode: "if no reply"
 // (cancels on a reply, D3) or "regardless".
 
-import { isWhenOk, parseWhen, type WhenOk, type WhenOptions } from "../../lib/when";
+import { formatWhen, isWhenOk, parseWhen, type WhenOk, type WhenOptions } from "../../lib/when";
 import type { Participant, RemindOptions } from "../../lib/api";
 
 export interface RemindState {
@@ -96,6 +96,9 @@ export function remindValidator(sendAt?: number): (r: WhenOk) => string | null {
 
 export const modeText = (ifNoReply: boolean) => (ifNoReply ? "if no reply" : "regardless");
 
+/** The Remind me picker's title tip (docs/remind-me.md §8): where mail with no time goes. */
+export const REMIND_TITLE_TIP = "No time in mind? T puts it on Think later.";
+
 const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -175,3 +178,8 @@ export function parseRemind(input: string, base: Date, opts?: WhenOptions) {
   const r = parseWhen(input, base, opts);
   return isWhenOk(r) ? r : null;
 }
+
+/** Remind me's one time format (picker presets, Reminders rows, toasts, the "Now …" note, the
+ *  bell's tooltip and the conversation's chip): "Today 9:00 AM", "Tomorrow 8:00 AM",
+ *  "Mon 9:00 AM", "Thu, Dec 24, 8:00 AM". */
+export const remindWhen = (unix: number, now: Date = new Date()): string => formatWhen(new Date(unix * 1000), now);

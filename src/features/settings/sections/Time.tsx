@@ -17,7 +17,7 @@ registerSettingsGroup({
     { id: "time.zone", label: "Time zone", tip: "The zone typed times are read in.", keywords: ["timezone", "home zone", "travel"], keys: ["when.homeZone"], palette: true },
     { id: "time.weekStart", label: "Week starts on", keywords: ["monday", "sunday", "calendar"], keys: ["when.weekStart"] },
     { id: "time.workHours", label: "Working hours", tip: "“Later” and reminders land inside these hours.", keywords: ["office hours", "work day"], keys: ["when.workStart", "when.workEnd"] },
-    { id: "time.try", label: "Try a time", tip: "Type a phrase to see how it is read.", keywords: ["parse", "snooze", "send later", "phrase"], fold: "time.words" },
+    { id: "time.try", label: "Try a time", tip: "Type a phrase to see how it is read.", keywords: ["parse", "snooze", "remind", "send later", "phrase"], fold: "time.words" },
     { id: "time.parts", label: "Parts of the day", tip: "What “tomorrow morning” and similar mean.", keywords: ["morning", "afternoon", "evening", "night"], fold: "time.words", keys: ["when.morning", "when.afternoon", "when.evening", "when.night"] },
     { id: "time.later", label: "Later", tip: "“Later” adds this many hours, rounded, and never past the limit.", keywords: ["later", "round"], fold: "time.words", keys: ["when.laterHours", "when.laterStepMinutes", "when.laterLimit"] },
     { id: "time.dateOrder", label: "Dates read as", tip: "How 3/4 is read.", keywords: ["date format", "day month"], fold: "time.words", keys: ["when.dateOrder"] },
@@ -32,7 +32,7 @@ registerSettingsGroup({
   order: 20,
   title: "Reminders",
   rows: [
-    { id: "time.remindMode", label: "New reminders", tip: "Whether a reminder fires only when nobody has replied.", keywords: ["reminder", "follow up", "if no reply"], keys: ["remind.defaultMode"], palette: true },
+    { id: "time.remindMode", label: "New reminders", tip: "Whether a reminder ends when someone writes first; Tab in the picker switches it.", keywords: ["reminder", "follow up", "if no reply", "snooze"], keys: ["remind.defaultMode"], palette: true },
     { id: "time.remindAuto", label: "Remind automatically", tip: "Adds a reminder to every message you send outside your domains.", keywords: ["default reminder", "follow up"], keys: ["remind.auto"] },
     { id: "time.remindDays", label: "Wait", tip: "How long an automatic reminder waits after the send.", keywords: ["days", "reminder"], keys: ["remind.autoDays"], parent: "time.remindAuto" },
     { id: "time.remindWeekdays", label: "Weekdays only", tip: "Reminders skip weekends.", keywords: ["weekend", "reminder"], keys: ["remind.weekdaysOnly"], parent: "time.remindAuto" },

@@ -74,6 +74,9 @@ pub const WINDOW: usize = 300;
 pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
 /// The sentence and its "Action for you" verdict line, with room for Devanagari.
+/// The shortest system prompt worth a cache breakpoint (the provider's minimum cacheable
+/// prefix on the current models, by the local estimate).
+pub const CACHE_MIN_TOKENS: usize = 512;
 const LINE_MAX_TOKENS: u32 = 200;
 /// Answer chips' lite chips on the line (§7.6): the reply budget rises by this much.
 const LINE_CHIPS_TOKENS: u32 = 160;
@@ -931,13 +934,19 @@ impl AutoAi {
         jobs
     }
 
-    fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>) -> Prepared {
+    #[allow(clippy::too_many_arguments)]
+    fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>, kind: &'static str) -> Prepared {
+        // The system prompt is the same for every thread that day (§4.3): cached when it is long
+        // enough to be cached at all (shorter prefixes are never cached by the provider, and a
+        // breakpoint on one does nothing). The queue runs in bursts, so reads follow writes;
+        // spread-out lines pay a write each (cents a year either way): this is for the wait.
+        let cache_system = context::estimate_tokens(&system) >= CACHE_MIN_TOKENS;
         let messages = prompts::messages(system, user);
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.ai.sent_max_tokens(p, model, max_tokens),
+                max_tokens: self.ai.sent_max_tokens(p, model, max_tokens, kind),
                 model: model.to_string(),
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -953,13 +962,13 @@ impl AutoAi {
             },
             temperature: 0.2,
             effort: EFFORT_AUTO,
-            cache_system: false,
+            cache_system,
             cache_user_prefix: None,
             cache_user_second: None,
             length_check: None,
             cache: None,
             json_schema: schema,
-            kind: spend::KIND_AUTO_SUMMARY,
+            kind,
             account_id: None,
         }
     }
@@ -973,10 +982,15 @@ impl AutoAi {
         let system = prompts::line_summary_system_with(&self.ai.summary_language(), owner, &today[..10], chips);
         // Lite chips (§7.6): ≈ 80 more output tokens; the budget rises by 160.
         let max_tokens = LINE_MAX_TOKENS + if chips { LINE_CHIPS_TOKENS } else { 0 };
-        let fit = context::fit_thread(t, self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS));
+        // The newest messages in full, older ones in brief (ai-speed §4.1); never above the
+        // model's room either.
+        let budget = self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS);
+        let mut fit = context::fit_line(t, &owner.addresses);
+        if context::estimate_tokens(&fit.text) > budget {
+            fit = context::fit_thread(t, budget);
+        }
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None);
-        pr.kind = spend::KIND_AUTO_SUMMARY;
+        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None, spend::KIND_AUTO_SUMMARY);
         pr.account_id = Some(t.account_id.clone());
         pr
     }
@@ -985,8 +999,7 @@ impl AutoAi {
         let system = prompts::categorize_system(cats);
         let fit = context::fit_thread(t, self.budget(p, model, CATEGORY_MAX_TOKENS, &system, CATEGORY_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)));
-        pr.kind = spend::KIND_AUTO_CATEGORY;
+        let mut pr = self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)), spend::KIND_AUTO_CATEGORY);
         pr.account_id = Some(t.account_id.clone());
         pr
     }

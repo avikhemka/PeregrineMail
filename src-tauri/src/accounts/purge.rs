@@ -129,6 +129,16 @@ pub fn remove_dir_under(files_root: &Path, dir: &Path) -> bool {
     removed
 }
 
+/// Delete the cached preview / open copies (`<cache>/<file id>/`) of the files whose engine
+/// directories (`files/xx/yy/<file id>/`) are `dirs`. Returns how many went.
+pub fn remove_cached_copies(cache: &Path, dirs: &[PathBuf]) -> usize {
+    dirs.iter()
+        .filter_map(|d| d.file_name())
+        .map(|id| cache.join(id.to_string_lossy().to_lowercase()))
+        .filter(|p| p.parent() == Some(cache) && p.is_dir() && std::fs::remove_dir_all(p).is_ok())
+        .count()
+}
+
 /// Delete `path` (a file under `files_root`) and then its parent directories while they are
 /// empty, stopping at `files_root`. Paths outside `files_root` are ignored. Returns whether
 /// a file was deleted.
@@ -191,6 +201,9 @@ pub struct Removal<'a> {
     pub engine_dir: &'a Path,
     /// Derived cache files holding data of every account; deleted so they are rebuilt.
     pub cache_files: &'a [PathBuf],
+    /// The reading side's attachment copies (`<cache>/<file id>/…`, docs/attachments.md
+    /// §3.4): the account's go with its files.
+    pub attachment_cache: Option<&'a Path>,
 }
 
 impl Removal<'_> {
@@ -306,6 +319,9 @@ impl Removal<'_> {
                     .iter()
                     .filter(|d| remove_dir_under(self.files_root, d))
                     .count();
+                if let Some(cache) = self.attachment_cache {
+                    remove_cached_copies(cache, &attachments);
+                }
                 let log_files = remove_logs(self.engine_dir, account_id);
                 Ok((app_db, attachment_files, log_files, ai_cache))
             })?;
@@ -349,6 +365,20 @@ impl Removal<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_copies_go_by_file_id_and_only_those() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("Attachments");
+        for id in ["abcd1gone", "ffee2kept"] {
+            std::fs::create_dir_all(cache.join(id)).unwrap();
+            std::fs::write(cache.join(id).join("x.pdf"), b"x").unwrap();
+        }
+        let dirs = [dir.path().join("files/ab/cd/ABCD1gone"), dir.path().join("files/zz/yy/missing")];
+        assert_eq!(remove_cached_copies(&cache, &dirs), 1);
+        assert!(!cache.join("abcd1gone").exists(), "matched case-insensitively, as the cache names it");
+        assert!(cache.join("ffee2kept").exists());
+    }
 
     #[test]
     fn remove_under_stays_inside_the_root_and_prunes_empty_dirs() {

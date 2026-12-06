@@ -67,12 +67,19 @@ export interface SettingsValues {
   "reading.imageBlockSenders": string[];
   /** P1: opening a conversation marks it read (default on). */
   "reading.markReadOnOpen": boolean;
+  /** Reading pane: a conversation shown beside the list (not opened with ↵) counts as read after
+   *  this many seconds on screen (0: at once); null: only when opened with ↵. */
+  "reading.paneMarkReadAfter": PaneReadDelay;
   "notify.enabled": boolean;
   "notify.splits": string[];
   "compose.snippets": Snippet[];
   "appearance.theme": Theme;
-  /** The sidebar collapsed to an icon rail (⌘\, palette "Toggle sidebar"). */
+  /** The sidebar collapsed to an icon rail (⌘B / ⌘\, palette "Toggle sidebar"). */
   "layout.sidebarCollapsed": boolean;
+  /** Reading pane (docs/reading-pane.md): the conversation beside the list ("right") or not. */
+  "layout.readingPane": ReadingPane;
+  /** The reading pane's list column width in px (the divider sets it; double-click resets). */
+  "layout.paneListWidth": number;
   "app.launchAtLogin": boolean;
   /** Global "New Email" shortcut (keymap syntax, e.g. "mod+alt+n"); null = none (default). */
   "app.newEmailHotkey": string | null;
@@ -142,9 +149,14 @@ export interface SettingsValues {
   "insights.people": boolean;
   "insights.recap": boolean;
   "insights.range": "week" | "month" | "year" | "all";
+  /** Where ⌘S / ⇧⌘S save attachments (docs/attachments.md §3.3); null = Downloads. */
+  "attachments.saveFolder": string | null;
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
+export type ReadingPane = "off" | "right";
+export type PaneReadDelay = 0 | 1 | 2 | 5 | null;
+export const PANE_READ_DELAYS: readonly PaneReadDelay[] = [0, 1, 2, 5, null];
 
 export type SettingKey = keyof SettingsValues;
 
@@ -163,11 +175,14 @@ export const DEFAULTS: SettingsValues = {
   "reading.imageAllowSenders": [],
   "reading.imageBlockSenders": [],
   "reading.markReadOnOpen": true,
+  "reading.paneMarkReadAfter": 2,
   "notify.enabled": true,
   "notify.splits": ["important"],
   "compose.snippets": [],
   "appearance.theme": "system",
   "layout.sidebarCollapsed": false,
+  "layout.readingPane": "off",
+  "layout.paneListWidth": 380,
   "app.launchAtLogin": false,
   "app.newEmailHotkey": null,
   "app.lastSeenVersion": null,
@@ -217,6 +232,7 @@ export const DEFAULTS: SettingsValues = {
   "insights.people": true,
   "insights.recap": true,
   "insights.range": "month",
+  "attachments.saveFolder": null,
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -443,6 +459,12 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return intRange(v, 1, 7, "days");
     case "remind.weekdaysOnly":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "layout.readingPane":
+      return v === "off" || v === "right" ? ok(v) : bad("Off or right.");
+    case "layout.paneListWidth":
+      return intRange(v, 300, 1200, "px");
+    case "reading.paneMarkReadAfter":
+      return PANE_READ_DELAYS.includes(v as PaneReadDelay) ? ok(v) : bad("0, 1, 2 or 5 seconds, or null (only when opened).");
     case "focus.order":
       return v === "smart" || v === "newest" || v === "oldest" ? ok(v) : bad("Smart, newest first or oldest first.");
     case "delight.level":
@@ -456,6 +478,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "insights.range":
       return v === "week" || v === "month" || v === "year" || v === "all" ? ok(v) : bad("Week, month, year or all.");
+    case "attachments.saveFolder":
+      if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+      return typeof v === "string" && v.length <= 1024 && (v.trim().startsWith("/") || v.trim().startsWith("~/")) ? ok(v.trim()) : bad("A folder like ~/Documents/Invoices.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

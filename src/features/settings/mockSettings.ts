@@ -17,6 +17,8 @@
 // Knobs: ?settingswarn=1 pretends settings.json had invalid entries at launch.
 //        ?gmailsig=disabled|offline|refused makes the Gmail import fail that way.
 //        ?settingsfail=<key> makes every write to that key fail.
+//        ?pane=right starts with the reading pane on (docs/reading-pane.md); ?panedwell=1 sets its
+//        mark-as-read delay (seconds, or "open"); ?panew=420 its list width. Stored values win.
 
 import { DEFAULTS, normalizeAddress, normalizeDomain, validateSetting, type SettingKey, type SettingsValues } from "./schema";
 import type { SignatureImportStatus } from "./signatureImport";
@@ -192,6 +194,16 @@ export function installSettingsMock(d: {
   emit?: (event: string, payload: unknown) => void;
   params: URLSearchParams;
 }): void {
+  // Reading pane knobs: a start state, never over a value the page itself saved.
+  const knob = <K extends SettingKey>(param: string, key: K, parse: (raw: string) => unknown) => {
+    const raw = d.params.get(param);
+    if (raw === null || p.values[key] !== undefined) return;
+    const c = validateSetting(key, parse(raw));
+    if (c.ok) (p.values as Record<string, unknown>)[key] = c.value;
+  };
+  knob("pane", "layout.readingPane", (r) => r);
+  knob("panedwell", "reading.paneMarkReadAfter", (r) => (r === "open" ? null : Number(r)));
+  knob("panew", "layout.paneListWidth", (r) => Number(r));
   // The compose mock hands in its list with the overlay already applied.
   const idents = () => baseIdentities();
   const warnings =

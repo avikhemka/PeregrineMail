@@ -71,9 +71,9 @@ describe("who is on a message", () => {
 });
 
 describe("header triage row", () => {
-  it("renders Done, Snooze, Move, Star, Trash with their commands in the tooltips (the keys follow remaps)", () => {
+  it("renders Done, Remind me, Move, Star, Trash with their commands in the tooltips (the keys follow remaps)", () => {
     const html = renderToStaticMarkup(<ThreadActionBar starred={false} />);
-    for (const [t, id] of [["Mark done", "triage.archive"], ["Snooze", "snooze.open"], ["Move or label", "triage.move"], ["Star", "triage.star"], ["Trash", "triage.trash"]])
+    for (const [t, id] of [["Mark done", "triage.archive"], ["Remind me", "snooze.open"], ["Move or label", "triage.move"], ["Star", "triage.star"], ["Trash", "triage.trash"]])
       expect(html).toContain(`data-tip="${t}" data-cmd="${id}"`);
     expect(html).not.toContain("title=");
     expect(html).toContain('aria-pressed="false"');
@@ -132,8 +132,10 @@ describe("reply buttons", () => {
 describe("Space opens from a list", () => {
   it("is a second key for thread.open, tried before Quick Look (and paging after it)", async () => {
     await import("./readingCommands");
-    expect(keymap.keysFor("thread.open")).toEqual(["enter", "space"]);
+    expect(keymap.keysFor("thread.open")).toEqual(["enter", "space", "o"]);
     expect(keymap.commandsFor("space")).toEqual(["thread.open", "attachment.quicklook", "thread.pageDown"]);
+    // O opens from a list; in a conversation thread.open declines and O toggles the message.
+    expect(keymap.commandsFor("o")).toEqual(["thread.open", "thread.toggleMessage"]);
     // In a conversation the list's thread.open declines, so Space reaches Quick Look.
     const order: string[] = [];
     const a = keymap.on("thread.open", () => (order.push("open"), false));

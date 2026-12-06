@@ -574,6 +574,24 @@ pub struct DraftAttachment {
     pub path: Option<String>,
     /// Inline image: use `cid:<contentId>` in the body.
     pub content_id: Option<String>,
+    /// "ready", or "fetching": a forwarded original the engine hasn't downloaded yet
+    /// (`draft_refresh_files` copies it in once it is on disk; a send waits).
+    #[serde(default = "ready_state")]
+    pub state: String,
+}
+
+fn ready_state() -> String {
+    "ready".into()
+}
+
+/// A forward whose message has no attachment while earlier messages of the conversation do
+/// (docs/attachments.md §3.5 step 4): offered as one chip, never added silently.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierFiles {
+    pub count: u32,
+    pub names: Vec<String>,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,6 +633,19 @@ pub struct DraftState {
     /// R14: the reminder the cancelled send carried, carried back into the composer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remind: Option<RemindOptions>,
+    /// A forward: files on earlier messages of the conversation, not attached (§3.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_files: Option<EarlierFiles>,
+    /// A forward of a message whose body (and so its file list) hasn't downloaded yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_pending: bool,
+    /// A forward whose original arrived after its preview quote was edited: the quote is only
+    /// a preview, so send asks twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quote_preview: bool,
+    /// Bumped each time the backend swapped the forward's quote for the full original.
+    #[serde(default)]
+    pub quote_rev: u32,
 }
 
 /// A reminder on a send (SNZ-5, "remind me"): exactly one of `at` (absolute) or
@@ -790,6 +821,9 @@ pub struct AiStatus {
     /// Answer chips settings (`ai.chips.*`).
     #[serde(default)]
     pub chips: AiChipsSettings,
+    /// `ai.modelPreset`: `"recommended"` or `"custom"` (docs/ai-speed-and-cost.md §6).
+    #[serde(default)]
+    pub model_preset: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -803,6 +837,10 @@ pub struct AiProviderStatus {
     /// Jobs whose chosen model the provider no longer offers: they use the default model.
     #[serde(default)]
     pub stale_jobs: Vec<String>,
+    /// The recommended model of each job on this provider (docs/ai-speed-and-cost.md §6),
+    /// `{job id: model id}`; empty when the provider offers none of them.
+    #[serde(default)]
+    pub recommended: std::collections::BTreeMap<String, String>,
 }
 
 /// USD per token, as decimal strings. Empty = unknown (Claude API models not in the
@@ -849,6 +887,9 @@ pub struct AiSettingsInput {
     /// Answer chips settings to change.
     #[serde(default)]
     pub chips: Option<AiChipsSettingsInput>,
+    /// `"recommended"` or `"custom"` (ai-speed §6.1).
+    #[serde(default)]
+    pub model_preset: Option<String>,
 }
 
 /// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is
@@ -1410,6 +1451,48 @@ pub struct FollowUpView {
     pub recipients: Vec<Participant>,
 }
 
+/// One reminder (docs/remind-me.md §6.1): a snooze ("away": the conversation left the inbox)
+/// or a follow-up ("watch": nothing moved). The user sees one thing, "Remind me"; `kind` is
+/// internal (what Remove does, and Z restoring a replaced reminder exactly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderView {
+    /// "away" | "watch"
+    pub kind: String,
+    /// The snooze or follow-up id.
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    /// Unix seconds when it comes back.
+    pub due: i64,
+    /// "If no reply" (true): a reply first brings it back and ends it. "Regardless" (false).
+    pub if_no_reply: bool,
+    pub created_at: i64,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub participants: Vec<Participant>,
+    #[serde(default)]
+    pub last_message_at: i64,
+    /// Watch: when the message it waits on was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<i64>,
+}
+
+/// `remind_set`: what was set, and what it replaced (as it was, for Z).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindSetResult {
+    pub reminders: Vec<ReminderView>,
+    pub replaced: Vec<ReminderView>,
+    /// Think later entries the reminder took off the pile (Z puts them back).
+    #[serde(default)]
+    pub unpiled: Vec<ThinkLaterView>,
+    /// "Reminder" / "New reply" markers the reminder cleared (Z puts them back).
+    #[serde(default)]
+    pub returned: Vec<ReturnedView>,
+}
+
 /// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
 /// follow-up with no reply). The UI shows a "returned" badge until it calls
 /// `snooze_returned_clear`; the inbox sorts it as if a message arrived at `returnedAt`.
@@ -1427,6 +1510,16 @@ pub struct ReturnedView {
     /// followUp fired without a sync pass (R16): "couldn't check for replies".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchecked: bool,
+    /// followUp in "regardless" mode: the marker says "Reminder", not "No reply".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regardless: bool,
+    /// followUp: it waited on a message the user sent ("No reply · sent …"); false when the
+    /// user has no message in the thread (the marker says "Reminder").
+    #[serde(default)]
+    pub sent_by_me: bool,
+    /// Lifted into the unified inbox though not in an inbox category (kept for Z).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inject: bool,
 }
 
 /// One conversation of the Think later pile (`think_later_list`, docs/focus-mode.md §5).
@@ -1903,6 +1996,18 @@ pub struct AiReplyEvent {
 pub struct AiChipsEvent {
     pub request_id: Option<String>,
     pub thread_id: String,
+    pub chips: AiChipSet,
+}
+
+/// `ai:chip`: a chip was painted while the chips reply streams (docs/ai-speed-and-cost.md
+/// §2.3). `chips` is the set so far (heads only, in their final slots); `index` the newest.
+/// The final `ai:chips` replaces it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipHeadEvent {
+    pub request_id: String,
+    pub thread_id: String,
+    pub index: u32,
     pub chips: AiChipSet,
 }
 

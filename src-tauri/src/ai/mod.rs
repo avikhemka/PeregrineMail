@@ -22,6 +22,7 @@ pub mod jobs;
 pub mod lang;
 pub mod prompts;
 pub mod provider;
+pub mod recommended;
 pub mod reply;
 pub mod reply_commands;
 pub mod spend;
@@ -47,6 +48,8 @@ use client::{ApiKey, ChatRequest, Meter};
 use spend::Recorder;
 use jobs::Job;
 use provider::{Effort, Provider};
+use recommended::Preset;
+use crate::settings::registry as reg;
 
 const S_PROVIDER: &str = "ai.provider";
 const S_ACCOUNT_ENABLED: &str = "ai.accountEnabled";
@@ -65,10 +68,16 @@ pub const S_STYLE_PROFILES: &str = "ai.styleProfiles";
 pub const STYLE_MAX_CHARS: usize = 2000;
 /// Reply budget for a generated style profile.
 const STYLE_MAX_TOKENS: u32 = 900;
+/// The automatic queue's daily caps written for a new setup with the recommended models
+/// (ai-speed §5.5 item 4); existing setups keep theirs (default 200 / 300,000).
+pub const NEW_SETUP_MAX_REQUESTS: u32 = 400;
+pub const NEW_SETUP_MAX_TOKENS: u64 = 600_000;
 /// Fewest sent emails a style profile is generated from.
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// Ask your inbox: the sources' token cap (ai-speed §4.3).
+pub const ASK_SOURCE_TOKENS: usize = 16_000;
 /// A summary's reply budget (OpenRouter sends it as is): the lead, five lines and the "Action for
 /// you" line, with room for Devanagari (several tokens a word) and models that reason by default.
 pub const SUMMARY_MAX_TOKENS: u32 = 900;
@@ -95,6 +104,8 @@ pub const EV_DONE: &str = "ai:done";
 pub const EV_ERROR: &str = "ai:error";
 /// Answer chips: a chip set landed (or a preparation finished) for a thread.
 pub const EV_CHIPS: &str = "ai:chips";
+/// Answer chips: one more chip painted while the reply streams (docs/ai-speed-and-cost.md §2.3).
+pub const EV_CHIP: &str = "ai:chip";
 /// Answer chips: a chip draft's verification (`local`, then `final`).
 pub const EV_VERIFY: &str = "ai:verify";
 
@@ -240,6 +251,8 @@ pub trait AiSink: Send + Sync + 'static {
     fn chips(&self, _ev: crate::types::AiChipsEvent) {}
     /// Answer chips: `ai:verify`.
     fn verify(&self, _ev: crate::types::AiVerifyEvent) {}
+    /// Answer chips: `ai:chip`, the set painted so far while the chips reply streams.
+    fn chip_head(&self, _ev: crate::types::AiChipHeadEvent) {}
 }
 
 pub struct TauriSink(pub tauri::AppHandle);
@@ -264,6 +277,10 @@ impl AiSink for TauriSink {
     fn verify(&self, ev: crate::types::AiVerifyEvent) {
         use tauri::Emitter;
         let _ = self.0.emit(EV_VERIFY, ev);
+    }
+    fn chip_head(&self, ev: crate::types::AiChipHeadEvent) {
+        use tauri::Emitter;
+        let _ = self.0.emit(EV_CHIP, ev);
     }
 }
 
@@ -568,6 +585,16 @@ impl AiService {
             self.set_key(p, None)?;
             return Ok(AiKeySaved { verified: false, message: None });
         };
+        // Decided before the key is saved: a setup with no key and no choice is new.
+        let fresh = self.fresh_setup();
+        let r = self.key_set_inner(p, k).await;
+        if r.is_ok() && fresh {
+            self.adopt_recommended()?;
+        }
+        r
+    }
+
+    async fn key_set_inner(&self, p: Provider, k: ApiKey) -> CmdResult<AiKeySaved> {
         match p {
             Provider::Openrouter => {
                 self.set_key(p, Some(k.expose().to_string()))?;
@@ -606,6 +633,56 @@ impl AiService {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| p.fallback_model().map(String::from)))
+    }
+
+    // ---------------------------------------------------------------- recommended models
+
+    /// `ai.modelPreset` (docs/ai-speed-and-cost.md §6.1). Not decided yet and a key exists: this
+    /// setup predates the preset, so it is marked `custom` now (nothing it resolves changes).
+    pub fn model_preset(&self) -> Preset {
+        match self.setting::<String>(recommended::S_MODEL_PRESET).ok().flatten().and_then(|s| Preset::parse(&s)) {
+            Some(x) => x,
+            None => {
+                if Provider::ALL.into_iter().any(|p| self.key(p).ok().flatten().is_some()) {
+                    let _ = self.set_setting(recommended::S_MODEL_PRESET, Preset::Custom.id());
+                }
+                Preset::Custom
+            }
+        }
+    }
+
+    /// No preset decided, no key for any provider, and no model ever chosen: a new setup.
+    fn fresh_setup(&self) -> bool {
+        if self.setting::<String>(recommended::S_MODEL_PRESET).ok().flatten().is_some() {
+            return false;
+        }
+        Provider::ALL.into_iter().all(|p| {
+            self.key(p).ok().flatten().is_none()
+                && self.setting::<String>(p.s_default_model()).ok().flatten().is_none_or(|s| s.trim().is_empty())
+                && self.job_models(p).map(|m| m.is_empty()).unwrap_or(false)
+        })
+    }
+
+    /// A new setup's first key: the recommended models, and the automatic queue's caps for
+    /// them (it also carries chip sets on the fast model; about $0.08 a day at most).
+    fn adopt_recommended(&self) -> CmdResult<()> {
+        self.set_setting(recommended::S_MODEL_PRESET, Preset::Recommended.id())?;
+        let db = self.appdb()?;
+        for (k, v) in [(reg::AUTO_MAX_REQUESTS_KEY, serde_json::json!(NEW_SETUP_MAX_REQUESTS)), (reg::AUTO_MAX_TOKENS_KEY, serde_json::json!(NEW_SETUP_MAX_TOKENS))] {
+            if db.setting_get::<serde_json::Value>(k).ok().flatten().is_none() {
+                self.set_setting(k, &v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The recommended model of each job on `p` (empty when the provider offers none of them).
+    pub fn recommended_models(&self, p: Provider) -> BTreeMap<String, String> {
+        let offered = self.offered_ids(p);
+        Job::ALL
+            .into_iter()
+            .filter_map(|j| recommended::model_for(p, j, offered.as_deref()).map(|m| (j.id().to_string(), m.to_string())))
+            .collect()
     }
 
     /// `p`'s per-job model choices as stored (`{job id: model id}`; blank entries left out).
@@ -677,6 +754,12 @@ impl AiService {
                 log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
             }
         }
+        // Recommended models (ai-speed §6.1): a job without its own choice takes the preset's.
+        if self.model_preset() == Preset::Recommended
+            && let Some(m) = recommended::model_for(p, job, self.offered_ids(p).as_deref())
+        {
+            return Ok(Some(m.to_string()));
+        }
         // Answer chips' jobs fall back along their own chain (docs/answer-chips.md §5.3): a chip
         // draft uses the draft job's model; on the Claude API chips use Sonnet and the judge Haiku.
         match (job, p) {
@@ -732,6 +815,7 @@ impl AiService {
                     default_model: self.default_model(p)?,
                     job_models: self.job_models(p)?,
                     stale_jobs: self.stale_jobs(p)?,
+                    recommended: self.recommended_models(p),
                 },
             );
         }
@@ -751,6 +835,7 @@ impl AiService {
             providers,
             style_profiles: self.style_profiles()?.into_keys().map(|k| (k, true)).collect(),
             chips: self.chips_settings(),
+            model_preset: self.model_preset().id().to_string(),
         })
     }
 
@@ -802,6 +887,12 @@ impl AiService {
                 self.appdb()?.setting_delete(p.s_default_model()).map_err(|e| err("internal", e.to_string()))?;
             } else {
                 self.set_setting(p.s_default_model(), &m)?;
+                // Choosing a default model means "use this one": under the recommended preset
+                // every job would otherwise keep its recommended model and the choice would do
+                // nothing. The preset goes back to `custom` (the same call can set it again).
+                if input.model_preset.is_none() && self.model_preset() == Preset::Recommended {
+                    self.set_setting(recommended::S_MODEL_PRESET, Preset::Custom.id())?;
+                }
             }
         }
         if let Some(changes) = input.job_models {
@@ -836,6 +927,10 @@ impl AiService {
         }
         if let Some(c) = input.chips {
             self.chips_settings_set(&c)?;
+        }
+        if let Some(x) = input.model_preset.as_deref() {
+            let x = Preset::parse(x).ok_or_else(|| err("invalid", format!("unknown model preset {x}")))?;
+            self.set_setting(recommended::S_MODEL_PRESET, x.id())?;
         }
         Ok(())
     }
@@ -925,11 +1020,18 @@ impl AiService {
     }
 
     /// `max_tokens` actually sent: the feature's reply budget for OpenRouter; for the Claude
-    /// API a fixed 64k (thinking shares it), capped by the model's own output limit.
-    fn sent_max_tokens(&self, p: Provider, model: &str, feature: u32) -> u32 {
+    /// API the same budget when the job (`kind`) runs with thinking off on a model that can turn
+    /// it off, else the budget plus room for thinking; capped by the model's own output limit
+    /// (docs/ai-speed-and-cost.md §3.2).
+    pub(crate) fn sent_max_tokens(&self, p: Provider, model: &str, feature: u32, kind: &str) -> u32 {
         match p {
             Provider::Openrouter => feature,
-            Provider::Anthropic => anthropic::max_tokens_for(self.model_info(p, model).and_then(|m| m.max_output_tokens)),
+            Provider::Anthropic => anthropic::job_max_tokens(
+                model,
+                self.model_info(p, model).and_then(|m| m.max_output_tokens),
+                feature,
+                provider::Thinking::for_job(kind, model),
+            ),
         }
     }
 
@@ -1039,7 +1141,7 @@ impl AiService {
         let mut prepared = Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens, if draft { spend::KIND_DRAFT } else { spend::KIND_EDIT }),
                 model,
                 messages,
                 estimated_prompt_tokens: est_prompt as u32,
@@ -1210,7 +1312,7 @@ impl AiService {
         Ok(Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens, kind),
                 model,
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -1291,7 +1393,9 @@ impl AiService {
         }
         let today = context::fmt_date(crate::appdb::now_unix());
         let system = prompts::ask_system(&today[..10], &self.summary_language());
-        let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}"));
+        // Sources capped at 16k tokens (ai-speed §4.3): the measured average was 38k, most of
+        // it older messages of long conversations that rarely hold the answer.
+        let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}")).min(ASK_SOURCE_TOKENS);
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
         if sources.is_empty() {
             // No room for even one source (a very long question, or a tiny context): never
@@ -1307,7 +1411,7 @@ impl AiService {
         Ok(Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, ASK_MAX_TOKENS),
+                max_tokens: self.sent_max_tokens(p, &model, ASK_MAX_TOKENS, spend::KIND_ASK),
                 model,
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -1550,6 +1654,7 @@ impl AiService {
                     pv.max_tokens,
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
+                    provider::Thinking::for_job(p.kind, &pv.model),
                 );
                 match (p.cache_user_prefix, p.cache_user_second) {
                     (Some(a), Some(b)) => anthropic::cache_user_prefixes(&mut req.body, &[a, b]),
@@ -1731,12 +1836,18 @@ impl AiService {
         let Some(f) = self.inflight.lock().remove(request_id) else { return false };
         f.abort.abort();
         f.rec.record_later(f.meter.partial(), spend::OUTCOME_CANCELLED);
-        sink.error(AiErrorEvent {
+        let ev = AiErrorEvent {
             request_id: request_id.into(),
             code: "cancelled".into(),
             message: "Cancelled.".into(),
             retry_after: None,
-        });
+        };
+        // A chips call: nothing can join it or draft from its painted heads any more, and a
+        // ⇧S that had joined it is told.
+        for j in self.forget_running(request_id) {
+            j.error(ev.clone());
+        }
+        sink.error(ev);
         true
     }
 

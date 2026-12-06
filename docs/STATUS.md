@@ -49,10 +49,19 @@ Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.
 Untested against real accounts. Its app-DB migrations are v7 (outbox / follow_ups columns) and v8
 (`outbox.remind_started`), after 0.2.10's v6; v6–v8 are idempotent and re-checked on every open.
 
+**Remind me (owner request, 6 Dec 2026, branch `remind-unify`, unreleased).** Snooze and
+reminders are one feature: `H` opens one picker everywhere ("if no reply" default from
+`remind.defaultMode`, `Tab` / `⌘⇧H` switch to "regardless", `⇧Tab` the options row), one bell,
+one Reminders view (`G H`, ⌫ removes either kind), `Z` undoes the last one and restores what it
+replaced. Backend: `remind_set` / `remind_edit` / `remind_cancel` / `remind_restore` /
+`reminders_list` over both tables (a snooze for a conversation in an inbox, a follow-up for the
+rest); App-DB v10 adds `snoozes.if_no_reply` (default 1). Contract: docs/remind-me.md. Not run
+against real accounts.
+
 **Focus mode and Think later (owner request, 5 Dec 2026, unreleased).** `G F` walks the Inbox,
 a split, a mailbox or the Think later pile one conversation at a time (sidebar and list hidden,
 summary and "Action for you" when cached), every conversation one key (`R` reply and the next
-opens on send, `E` done, `H` snooze, `T` think later, `J` skip, `K` back, `Z` back to the last
+opens on send, `E` done, `H` remind me, `T` think later, `J` skip, `K` back, `Z` back to the last
 decision, `Esc` leaves), "N left" and why-chips in the bar. Order from the user's own data
 (person, To you, waiting on you, AI asks, written to before; Smart / Newest / Oldest).
 `T` parks a conversation on the Think later pile (`G L`, sidebar count): out of Peregrine's
@@ -102,6 +111,44 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 "Change signature…") picks the signature for that email only, replacing just the signature
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
+
+**Reading pane and ⌘B (owner request, 6 Dec 2026, branch `pane-view`, unreleased; spec
+docs/reading-pane.md).** An optional three-column layout (Settings › General › Reading pane,
+View › Reading Pane, ⌘⇧\, palette "Turn reading pane on/off"): the list cursor's conversation
+beside the list. `openId` keeps meaning "the conversation has the keyboard"; a new `paneId` is
+what the pane shows (`src/features/thread/paneFollow.ts`: at once on a press or click, 90 ms after
+a held J stops, once search results settle; keys that act on the pane flush a waiting switch).
+↵ / Space / O move the keyboard into the pane, Esc comes back; ThreadView `keyScope`
+("full" | "preview" | "none") leaves Space and O to the list while it only previews. A preview
+counts as read after `reading.paneMarkReadAfter` seconds on screen (default 2; paused while the
+window is hidden; U cancels). Selection card, server-only rows never downloaded on a move,
+Reminders' cursor drives the pane, Scheduled and focus mode stay full width, narrow windows (main
+area under 780 / 764 px) fall back to one column without changing the setting. Divider: drag
+(CSS variable per frame, saved once), ←/→, double-click resets. ⌘B now toggles the sidebar (⌘\
+kept; `mod+b` in WEBVIEW_CHORDS so the composer keeps bold), inert in focus mode. Bench:
+`ui.pane_*` and `ui.key_e_done_pane` (`bench/ui/run.mjs --pane-only`); e2e
+`cases/reading-pane.mjs` (contexts pane-list, pane, pane-selection, pane-narrow; `?pane=right`,
+`?panedwell=N`, `?panew=N`). Review fixes: search, Reminders and the composer footer fit the
+list column / pane width; moving into the pane by any route (click in the pane or a message
+body, ↵ in Reminders) marks read once (Shell region effect); typing a search never starts the
+dwell; double-click moves in only on a row; the preview's Reply all shows no ↵; divider Esc
+blurs and its aria values follow the width. `sidebar.mjs` runs every ⌘\ case with ⌘B too.
+
+**Attachments (owner request, 6 Dec 2026, branch `attachments`; design and status
+docs/attachments.md).** A forward shows the attachments it carries (they were sent but never
+shown), keeps body images inline, waits for originals still downloading, offers files on earlier
+messages as one chip, and checks size and missing files before the undo window. In a
+conversation `A` focuses the attachments, `←` / `→` move, Space previews the focused chip, else
+the marked one when it is on screen, else pages (`⇧Space` pages up); Quick Look gets every
+attachment of the conversation; `⌘S` / `⇧⌘S` save into Settings → General's folder (default
+Downloads, never overwriting); Enter opens a read-only quarantined copy, and programs ask first.
+Composer: `⇧⌘A` attach, `⌥⌘A` chips (Space preview, `⌫` remove). Review fixes: a forward of a
+not-downloaded message swaps its preview quote for the full original when it arrives (an edited
+quote is kept and send asks twice), engine files are copied only once complete, body images are
+capped and never silently dropped, the poll re-asks the engine and gives up with Retry, cached
+copies go with a removed account and are swept daily. Not done: the native QLPreviewPanel (still
+`qlmanage -p`, set rotated to open at the current file; the chip cursor does not follow its
+arrows in the app), body-image Quick Look. Not run against real accounts or in the installed app.
 
 **Answer chips (owner request, 5 Dec 2026, branch `answer-chips`; spec docs/answer-chips.md).**
 Under the summary card's "Action for you", up to four decision chips (`1`–`4`, `0` Other…,

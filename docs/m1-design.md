@@ -1319,10 +1319,14 @@ server-side-fallback-2026-07-01`. Body: `{model, max_tokens, stream: true, syste
 message becomes `system`; with AI-6 voice samples (a large stable prefix) it is
 `[{type: "text", text, cache_control: {type: "ephemeral"}}]`, else a plain string; volatile
 content (the thread, the question, ask's date) is in the user message after it. Never sent:
-`temperature`, `top_p`, `top_k` (400 on this API version), `thinking` (adaptive and on by
-default; its text is omitted), an assistant prefill. `max_tokens` = 64,000, capped by the
-model's own `max_tokens` from the model list (thinking shares it), so `AiPreview.maxTokens` is
-64,000 on the Claude API. Effort is a fixed constant per feature (`provider.rs`): `low` for edits
+`temperature`, `top_p`, `top_k` (400 on this API version), an assistant prefill. `thinking` is
+adaptive and on by default (its text is omitted); since 6 Dec 2026 (docs/ai-speed-and-cost.md
+§3.2) a short structured job turns it off where the model allows (`anthropic::thinking_param`:
+Haiku 5.5 `disabled`, Sonnet 5.5 `between_tools`, others leave the field out): the automatic line
+and category, translate and edit always; chips and the reply check only on a Haiku model.
+`max_tokens` (`anthropic::job_max_tokens`) is the job's own reply budget when thinking is really
+off, else the budget plus 16,000 of room for thinking; always capped by the model's own
+`max_tokens` from the model list. (Before: 64,000 for every job.) Effort is a fixed constant per feature (`provider.rs`): `low` for edits
 and summaries, `medium` for drafts and ask; `output_config` is left out only for a model whose
 `capabilities.effort.supported` in the model list is false (older models reject it). Stream: SSE `message_start` (input + cache tokens),
 `content_block_start` / `content_block_delta` / `content_block_stop`, `message_delta`
@@ -1537,8 +1541,10 @@ nothing else in the composer changes.
 Context. Thread context comes from `Db::thread_get`: each non-draft message as
 `From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
 the body isn't downloaded). Budget = model context (from the cached model list; 16,384 if
-unknown) − `max_tokens` − fixed prompt − 256, capped at 24,000 tokens; tokens are estimated as
-chars/4. Newest messages win; older ones are dropped (`[N earlier message(s) omitted]`) and a
+unknown) − `max_tokens` − fixed prompt − 256, capped at 24,000 tokens; tokens are estimated per
+run of script (`context::estimate_tokens`, since 6 Dec 2026: about 3 characters a token for Latin
+text, 1.5 for Devanagari and other Indic scripts; before, chars/4). It is still an estimate:
+self-calibration against reported usage is not built. Newest messages win; older ones are dropped (`[N earlier message(s) omitted]`) and a
 message that doesn't fit is cut with `[…]`. Every action refuses when the relevant account
 (the draft's account, the thread's account, or the edit's optional `accountId`) has AI off.
 
@@ -1584,8 +1590,9 @@ samples ≤ 700 chars (≤ 22,000 in all; no `to=` labels, though names inside t
 punctuation/emoji, recurring phrases, languages, register by kind of recipient); temperature
 0.3 (OpenRouter), effort medium (Claude API), max 900. The result fills the Settings box for
 the user to edit and Save. Temperatures and these `max_tokens` are what OpenRouter
-gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
-(the reply budgets above still size the thread context).
+gets; the Claude API gets no temperature, the per-job `max_tokens` above (budget, plus 16,000
+when the model may think) and the per-feature effort instead (the reply budgets above still size
+the thread context).
 
 ### AI bar v3 (owner request, 4 Dec 2026; `src/features/ai/{AiComposer.tsx,bar.ts,insert.ts}`, `ai_rewrite`)
 
@@ -1828,7 +1835,7 @@ working, 2 min idle, 5 min off/paused, 15 min at the cap.
 
 Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
 temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
-words), thread context ≤ 6 000 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
+words), thread context `context::fit_line` (since 6 Dec 2026, docs/ai-speed-and-cost.md §4.1: the newest four messages in full, the newest up to 4,000 characters keeping its start and end, older ones as one-line stubs, an older open ask kept in full when there is room, 8,000 characters at most; `fit_thread` at the old 6 000-token budget when the model's room is smaller), the system prompt cached when it is at least 512 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
 (≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
 ≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
 `response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API
@@ -2322,6 +2329,10 @@ AppDb: lib.rs opens one `Arc<AppDb>` at startup and the split engine shares it. 
 
 ## Workflow (M4): snooze, follow-up, late sends, menu-bar helper
 
+> Since `remind-unify` the user sees one feature, **Remind me**, over both mechanisms below;
+> its contract (UI, `remind_*` commands, App-DB v10) is docs/remind-me.md. The backend rules
+> here stay true except where that document says otherwise.
+
 `src-tauri/src/snooze/` (PRD SNZ-1..6, SND-2..5), `src-tauri/src/tray/` (SND-4, NAV-7), plus
 small additions to compose (`followUpDays`, SND-5, send now / reschedule) and db (inbox pins).
 
@@ -2472,6 +2483,9 @@ compose's pass with `next_due_at` ordering, late-send threshold and its resoluti
 label test.
 
 ## Send later and Remind (0.2.11): natural-language times, reliability
+
+> The user-facing Remind parts (`H` choosing Remind over Snooze, two pickers, two words) are
+> superseded by docs/remind-me.md.
 
 Spec: owner request "reliable send-later and remind-me-if-no-reply, natural-language scheduling".
 
@@ -2837,7 +2851,7 @@ app start in Shell and asking `image_trust_info().ready` once to catch a build t
 first, runs `threadCache.refreshImagePolicy`),
 `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
-cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
+cancelled), `file_preview(items, index, token) → bool` (Quick Look over a set, toggle; docs/attachments.md), `file_preview_close()`, `file_open(fileId, confirmed) → {needsConfirm, filename}`, `file_save_to(fileIds) → {folder, folderName, paths, failed}`, `file_reveal(path)`, `file_data_url(fileId) → data: URL`,
 `unsubscribe_info(messageId)`, `unsubscribe_one_click(messageId) → HTTP status`,
 `thread_mute(accountId, threadIds, muted) → MutedThread[]`, `muted_list`, `snippets_list`,
 `snippets_save(snippets)`. Event `file:progress {fileId, phase: downloading|ready|error, path, error}`.
@@ -3728,3 +3742,11 @@ switch makes no bridge call. Ledger kinds `words_sent`, `chip_sent`, `chip_words
 `summary_shown`, `summary_msgs` are `via = auto` and outside `timeModel.ts`'s `TIME_KINDS`.
 Keys: only `go.insights` (`g y`) is a keymap command; the view's own keys are a window capture
 listener (scope `insights` in tests/e2e-shortcuts/annotations.mjs).
+
+## Reading pane (docs/reading-pane.md)
+
+The optional three-column layout and ⌘B are specified in docs/reading-pane.md (the contract):
+`openId` (thread context, owns the keyboard) vs `paneId` (what the pane shows), the follow rules
+in `src/features/thread/paneFollow.ts`, ThreadView `keyScope`, mark-as-read dwell
+(`reading.paneMarkReadAfter`), the narrow-window fallback (`paneFits`, `clampListWidth` in
+`src/features/settings/layout.ts`) and the `ui.pane_*` budgets.

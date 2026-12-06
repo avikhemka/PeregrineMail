@@ -4,8 +4,12 @@ Status: **final spec, not built.** Merged from three designs (§0). Worktree `de
 `sidebar-redo` (0.2.17). The root cause in §1 comes from reading the code, not from running it: the
 repro tests in §1.3 are the first commit and must fail on today's code before anything is fixed.
 
-Out of scope (other work owns them): the three-pane layout, `⌘B`, merging Snoozed into Reminders.
-Where this spec touches snooze it hooks "snooze set" and follows whatever that merge produces.
+Out of scope (other work owns them): the reading pane and `⌘B` (docs/reading-pane.md), Remind me
+(docs/remind-me.md, which merged snooze and reminders into one feature). Where this spec touches
+it, it hooks "reminder set": a Remind me that takes conversations out of the inbox (or decides
+the conversation on screen in Focus) is a decision, ledger kind `snoozed` (the stored name is
+kept); one that leaves them where they are, with the bell, is not, and editing a reminder's time
+is not counted again. Focus stays full-window with the reading pane on.
 
 Contents: 0 Judgement · 1 The Smart bug · 2 Smart routing · 3 Contract · 4 Focus bar, rail, chips,
 keys · 5 Delight principles · 6 Activity data · 7 Time bought back · 8 Momentum in Focus ·
@@ -356,7 +360,7 @@ baseline that outlives retention.
   most once a minute: `inbox_open` on the day's first sample, `inbox_low = min`, `inbox_close` and
   `backlog_close` latest.
 - **What counts.**
-  - The single triage commit point (archive, trash, spam, move, mute, snooze, Think later). Each
+  - The single triage commit point (archive, trash, spam, move, mute, Remind me, Think later). Each
     conversation once per (day, kind): a session-local `Set` stops redo double counts.
   - A selection or select-all counts every conversation with `via = bulk` (they were handled) but
     earns time once (§7).
@@ -390,7 +394,7 @@ Constants are rounded **down**.
 |---|---|---|---|---|
 | Decision by key in **Focus** (done, trash, spam, move, mute, Think later): the next conversation is already open | act (point, click) + open the next (point, click) + 2 waits ≈ 4.0 s | ≈ 0.3 s | **3** | 2 |
 | Decision by key in the list or reader | act (point, click) + wait ≈ 2.2 s | ≈ 0.3 s | **1.5** | 1 |
-| Snooze by key | the row above, plus menu and preset | | **+1** on the row above | +1 |
+| Remind me by key | the row above, plus menu and preset | | **+1** on the row above | +1 |
 | Reply sent with `⌘↵` | click Reply, click Send, wait ≈ 2.8 s | ≈ 0.6 s | **2** | 2 |
 | Skip (`J`) in Focus | back to the list, open the next, wait ≈ 2.4 s | ≈ 0.3 s | **1.5** | 1 |
 | Any action done with the mouse in Peregrine | | | **0** | 0 |
@@ -487,7 +491,7 @@ was decided in this session, and backlog remains.
 1. **Headline**, first that applies: "Inbox zero." / "{Split}: clear." / "Think later: empty." (the
    view's total is 0) · "Nobody is waiting on you." (`needs` cleared, mail remains via skips or new
    arrivals) · "All decided." · the existing "Nothing to decide here." and error cases.
-2. **What you did**: "31 done · 6 replied · 4 snoozed · 6 to think about" (zeros omitted).
+2. **What you did**: "31 done · 6 replied · 4 reminders set · 6 to think about" (zeros omitted).
 3. **What it bought you**: "**~3 min bought back** · 62 clicks you didn't make" ⓘ.
 4. **Where you are**, the most specific true line: "Inbox 2,051 → 2,004" with a 14-day sparkline of
    `inbox_close` (120×24, 1.5 px stroke, today's point filled) and, when it is a record, "lowest
@@ -518,7 +522,7 @@ All effects 150 ms or less, transform and opacity, skipped under reduced motion 
 |---|---|---|
 | `E` / Done in the list | Sidebar Inbox and split counts roll their digits (120 ms, CSS only; `ui.sidebar_count_change` stays 4 ms) | none |
 | Send (`⌘↵`) | The existing "Sent" toast's check draws itself (stroke-dashoffset, 140 ms) | "Sent" (unchanged) |
-| `T` Think later, `H` snooze | The destination sidebar count rolls | existing toast |
+| `T` Think later, `H` Remind me | The destination sidebar count rolls | existing toast |
 | A view reaches 0 **through a user decision** | Zero state below; the split tab shows a check for 2 s | below |
 | Inbox crosses a milestone downward | One quiet toast (2.5 s, no button), at most one per 10 min, never while composing | "Inbox under 1,900. Lowest since 3 Sep." / "…Lowest since you started using Peregrine." |
 | `Z` after any of these | No celebration; the ledger reverses | none |
@@ -720,8 +724,8 @@ and visible text, never fixed sleeps)
 - **Time credit for AI summaries, answer chips, list `J`/`K`, or mouse actions**: no honest local measure, or it inflates the figure.
 - **Weekly banner, notifications, recap email**: nagging, or the app acting on its own.
 - **Row-to-sidebar fly animation**: needs a layout read on the key path.
-- **Think later returns in "Needs you"**: revisit after the Snoozed/Reminders merge settles what "came back" means in the inbox.
-- **Three-pane view, `⌘B`, Snoozed = Reminders**: other tasks.
+- **Think later returns in "Needs you"**: revisit now that Remind me (docs/remind-me.md) has settled what "came back" means in the inbox.
+- **Reading pane, `⌘B`, Remind me**: other tasks (docs/reading-pane.md, docs/remind-me.md).
 
 ---
 

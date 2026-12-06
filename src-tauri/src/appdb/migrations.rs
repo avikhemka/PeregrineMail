@@ -274,7 +274,14 @@ CREATE TABLE IF NOT EXISTS edit_lesson (
   draft_span TEXT, final_span TEXT, n INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS reply_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
-    // 10: activity counts for "time bought back" and Your week (docs/delight-and-focus.md §6).
+    // 10: Remind me (docs/remind-me.md §6.2). A snooze gets the reminder's mode: 1 = "if no
+    // reply" (a reply brings it back and ends it: what every snooze did before, so existing
+    // rows keep their behaviour), 0 = "regardless" (a reply brings it back and a follow-up
+    // brings it back again at its time). Idempotent (IDEMPOTENT_FROM).
+    r#"
+ALTER TABLE snoozes ADD COLUMN if_no_reply INTEGER NOT NULL DEFAULT 1;
+"#,
+    // 11: activity counts for "time bought back" and Your week (docs/delight-and-focus.md §6).
     // Raw counts only, per local day; no thread ids, subjects, addresses or accounts.
     // Idempotent (`IF NOT EXISTS`).
     r#"
@@ -292,7 +299,7 @@ CREATE TABLE IF NOT EXISTS activity_day (
   backlog_close INTEGER,
   updated_at INTEGER NOT NULL);
 "#,
-    // 11: Insights (docs/insights.md §5.2-5.4): the lifetime rollup of the activity counts,
+    // 12: Insights (docs/insights.md §5.2-5.4): the lifetime rollup of the activity counts,
     // mail history per local day (derived, rebuildable; no ids, addresses, subjects or
     // accounts), the last computed page, chapters (numbers and trait ids only) and state.
     // Idempotent (`IF NOT EXISTS`).
@@ -319,8 +326,8 @@ CREATE TABLE IF NOT EXISTS insight_chapter (
   json TEXT NOT NULL, ai_text TEXT, ai_model TEXT);
 CREATE TABLE IF NOT EXISTS insight_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
-    // 12: the lifetime rollup, rebuilt from the daily rows (`ROLLUP_REBUILD`, run in this
-    // migration's transaction). A ledger written before v11, or flushed between v11 and the
+    // 13: the lifetime rollup, rebuilt from the daily rows (`ROLLUP_REBUILD`, run in this
+    // migration's transaction). A ledger written before v12, or flushed between v12 and the
     // first Insights open, is then counted in full. Exact: the rollup is younger than the
     // 400-day retention, so every row it holds is still in `activity_count`.
     r#"
@@ -328,8 +335,11 @@ CREATE TABLE IF NOT EXISTS insight_state (key TEXT PRIMARY KEY, value TEXT NOT N
 "#,
 ];
 
-/// Migration 12's data step (see its comment).
-const ROLLUP_REBUILD_V: usize = 12;
+/// Migration 13's data step (see its comment). Insights' migrations were first numbered
+/// 10-12 on their branch and moved to 11-13 behind Remind me's v10: a DB from a build of
+/// either side is repaired by the idempotent pass (missing tables and columns are added), and
+/// a DB stored at 12 by an Insights build runs this rebuild once more, which is exact.
+const ROLLUP_REBUILD_V: usize = 13;
 const ROLLUP_REBUILD: &str = "DELETE FROM activity_rollup;
 INSERT INTO activity_rollup (kind, surface, via, n, first_day)
   SELECT kind, surface, via, SUM(n), MIN(day) FROM activity_count WHERE n > 0 GROUP BY kind, surface, via;";
@@ -484,17 +494,17 @@ mod tests {
     use super::*;
     use crate::appdb::AppDb;
 
-    /// A v11 DB whose rollup missed the daily rows written before it (one flush after the
-    /// upgrade made it non-empty): v12 rebuilds it from them.
+    /// A v12 DB whose rollup missed the daily rows written before it (one flush after the
+    /// upgrade made it non-empty): v13 rebuilds it from them.
     #[test]
-    fn v12_rebuilds_the_rollup_after_a_bump() {
+    fn v13_rebuilds_the_rollup_after_a_bump() {
         let mut c = Connection::open_in_memory().unwrap();
         migrate(&mut c).unwrap();
         c.execute_batch(
             "INSERT INTO activity_count (day, kind, surface, via, n) VALUES ('2026-10-01', 'done', 'list', 'key', 40), ('2026-12-01', 'done', 'list', 'key', 2), ('2026-12-01', 'trash', 'list', 'click', 0);
              DELETE FROM activity_rollup;
              INSERT INTO activity_rollup (kind, surface, via, n, first_day) VALUES ('done', 'list', 'key', 2, '2026-12-01');
-             PRAGMA user_version = 11;",
+             PRAGMA user_version = 12;",
         )
         .unwrap();
         migrate(&mut c).unwrap();
@@ -506,7 +516,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(rows, vec![("done".to_string(), 42, "2026-10-01".to_string())]);
-        // Reopening at v12 leaves it alone.
+        // Reopening at v13 leaves it alone.
         c.execute_batch("UPDATE activity_rollup SET n = n + 1").unwrap();
         migrate(&mut c).unwrap();
         assert_eq!(c.query_row("SELECT n FROM activity_rollup", [], |r| r.get::<_, i64>(0)).unwrap(), 43);
@@ -805,6 +815,61 @@ mod tests {
         assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"), "column repaired");
         let idx: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'chip_event_at'", [], |r| r.get(0)).unwrap();
         assert_eq!(idx, 1, "index repaired");
+    }
+
+    #[test]
+    fn v10_snoozes_get_a_mode_and_existing_ones_stay_if_no_reply() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            c.execute_batch(sql).unwrap();
+        }
+        for sql in &MIGRATIONS[5..9] {
+            run_idempotent(&c, sql, false).unwrap();
+        }
+        c.pragma_update(None, "user_version", 9).unwrap();
+        c.execute(
+            "INSERT INTO snoozes (id, account_id, thread_id, until, original_folder_ids_json, original_label_ids_json, state, created_at, updated_at) \
+             VALUES ('s1', 'a', 't', 100, '[]', '[]', 'active', 1, 1)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        assert!(cols(&c, "snoozes").iter().any(|x| x == "if_no_reply"));
+        let m: i64 = c.query_row("SELECT if_no_reply FROM snoozes WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 1, "an existing snooze keeps behaving as 'if no reply'");
+        // Idempotent: run again, nothing to add.
+        migrate(&mut c).unwrap();
+        assert!(!run_idempotent(&c, MIGRATIONS[9], false).unwrap());
+    }
+
+    /// A DB from a pre-merge Insights build: its migrations 10-12 were the activity, Insights
+    /// and rollup steps (now 11-13), so it is at v12 without Remind me's `snoozes.if_no_reply`.
+    /// The repair adds the column (existing snoozes stay "if no reply") and v13 rebuilds the
+    /// rollup from the daily rows.
+    #[test]
+    fn insights_build_db_at_v12_gets_remind_column() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            c.execute_batch(sql).unwrap();
+        }
+        for sql in MIGRATIONS[5..9].iter().chain(&MIGRATIONS[10..12]) {
+            run_idempotent(&c, sql, false).unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO snoozes (id, account_id, thread_id, until, original_folder_ids_json, original_label_ids_json, state, created_at, updated_at) \
+             VALUES ('s1', 'a', 't', 100, '[]', '[]', 'active', 1, 1);
+             INSERT INTO activity_count (day, kind, surface, via, n) VALUES ('2026-12-01', 'snoozed', 'list', 'key', 3);
+             PRAGMA user_version = 12;",
+        )
+        .unwrap();
+        assert!(!cols(&c, "snoozes").iter().any(|x| x == "if_no_reply"));
+        migrate(&mut c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, latest());
+        let m: i64 = c.query_row("SELECT if_no_reply FROM snoozes WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 1);
+        let n: i64 = c.query_row("SELECT n FROM activity_rollup WHERE kind = 'snoozed'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
     }
 
     #[test]

@@ -388,6 +388,17 @@ export class FocusSession {
     return (id && w.sections.find((s) => s.id === id)) || null;
   }
 
+  /** The end card's summary: "3 done, 2 replied, 4 reminders set, …" (docs/remind-me.md §6.3). */
+  static summary(st: FocusStats): string[] {
+    return [
+      st.done && `${st.done.toLocaleString("en-US")} done`,
+      st.replied && `${st.replied.toLocaleString("en-US")} replied`,
+      st.snoozed && `${st.snoozed.toLocaleString("en-US")} ${st.snoozed === 1 ? "reminder" : "reminders"} set`,
+      st.thinking && `${st.thinking.toLocaleString("en-US")} to think about`,
+      st.inbox && `${st.inbox.toLocaleString("en-US")} back in the Inbox`,
+    ].filter(Boolean) as string[];
+  }
+
   stats(): FocusStats {
     const s: FocusStats = { done: 0, replied: 0, snoozed: 0, thinking: 0, inbox: 0 };
     for (const d of this.decided.values()) s[d]++;

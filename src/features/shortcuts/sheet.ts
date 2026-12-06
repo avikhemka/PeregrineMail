@@ -65,7 +65,7 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true, sendD
     row("ai-discard", "Discard every AI change", ["mod+alt+z"], "AI bar, after a result"),
     row("ai-insert", "Whole email ↔ insert at cursor", ["mod+i"], "AI bar"),
     row("ai-stop", "Stop, keep and close the AI bar", ["escape"], "AI bar"),
-    row("bold", "Bold", ["mod+b"]),
+    row("bold", "Bold", ["mod+b"], "in the body; elsewhere ⌘B toggles the sidebar"),
     row("italic", "Italic", ["mod+i"]),
     row("underline", "Underline", ["mod+u"]),
     row("link", "Insert link", ["mod+k"]),
@@ -74,7 +74,7 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true, sendD
     row("quote", "Quote", ["mod+shift+9"]),
     row("bigger", "Larger text", ["mod+shift+>"], "the selection, or what you type next"),
     row("smaller", "Smaller text", ["mod+shift+<"], "the selection, or what you type next"),
-    row("clear", "Clear formatting", ["mod+shift+x", "mod+backslash"], "bold, italic, size and colour off (⌘\\ in the body; elsewhere it toggles the sidebar)"),
+    row("clear", "Clear formatting", ["mod+shift+x", "mod+backslash"], "bold, italic, size and colour off (⌘\\ in the body; elsewhere it toggles the sidebar, as ⌘B does)"),
     row("recipient", "Accept the suggested address", ["tab", "enter"], "To / Cc / Bcc"),
     row("recipient-remove", "Remove the last address", ["backspace"], "To / Cc / Bcc"),
     row("recipient-select", "Select an address (then ←/→ walk them)", ["left"], "at the start of To / Cc / Bcc"),
@@ -89,15 +89,17 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true, sendD
 
 export const WHEN_GROUP = "In the time picker";
 
-/** Keys inside the When picker (Snooze H, Send later ⌘⇧L; WhenPicker.tsx): the caret is always in
+/** Keys inside the When picker (Remind me H, Send later ⌘⇧L; WhenPicker.tsx): the caret is always in
  *  the time field, so plain digits type ("2w"); presets are ⌘1–⌘5 or ↑/↓ + ↵. */
 export function whenPickerRows(): SheetRow[] {
   const g = WHEN_GROUP;
-  const note = "Snooze / Send later";
+  const note = "Remind me / Send later";
   return [
     { id: "when:type", title: "Type a time (“2w”, “3d 9am”, “next fri”); ↵ uses it", keys: ["enter"], group: g, live: true, note },
     { id: "when:preset", title: "Pick preset 1–5", keys: ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5"], group: g, live: true, note },
     { id: "when:move", title: "Highlight a preset (↵ picks it while the field is empty)", keys: ["down", "up"], group: g, live: true, note },
+    { id: "when:mode", title: "Remind me: switch if no reply / regardless", keys: ["tab"], group: g, live: true, note: "Remind me" },
+    { id: "when:options", title: "Remind me: to the options (mode, Remove reminder)", keys: ["shift+tab"], group: g, live: true, note: "Remind me" },
   ];
 }
 

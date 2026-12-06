@@ -36,7 +36,7 @@ export interface ModelRow {
 export const MODEL_ROWS: ModelRow[] = [
   { id: "focus", event: "Decision by key in Focus (done, trash, spam, move, mute, Think later): the next conversation is already open", mouse: "act (point, click) + open the next (point, click) + 2 waits ≈ 4.0 s", peregrine: "≈ 0.3 s", secs: 3, clicks: 2 },
   { id: "list", event: "Decision by key in the list or reader", mouse: "act (point, click) + wait ≈ 2.2 s", peregrine: "≈ 0.3 s", secs: 1.5, clicks: 1 },
-  { id: "snooze", event: "Snooze by key", mouse: "the row above, plus menu and preset", peregrine: "", secs: 1, clicks: 1 },
+  { id: "snooze", event: "Remind me by key", mouse: "the row above, plus menu and preset", peregrine: "", secs: 1, clicks: 1 },
   { id: "reply", event: "Reply sent with ⌘↵", mouse: "click Reply, click Send, wait ≈ 2.8 s", peregrine: "≈ 0.6 s", secs: 2, clicks: 2 },
   { id: "skip", event: "Skip (J) in Focus", mouse: "back to the list, open the next, wait ≈ 2.4 s", peregrine: "≈ 0.3 s", secs: 1.5, clicks: 1 },
   { id: "mouse", event: "Any action done with the mouse in Peregrine", mouse: "", peregrine: "", secs: 0, clicks: 0 },

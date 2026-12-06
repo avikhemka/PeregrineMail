@@ -56,6 +56,9 @@ fn set_validates_per_key_and_mirrors_to_file() {
     assert_eq!(t.s.set("undoSendSeconds", &json!(20)).unwrap(), json!(20));
     assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(20));
     assert_eq!(file_json(&t)["settings"]["undoSendSeconds"], json!(20));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!(" ~/Mail ")).unwrap(), json!("~/Mail"));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!("/Volumes/Work")).unwrap(), json!("/Volumes/Work"));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!("")).unwrap(), json!(null));
 
     for (k, v) in [
         ("undoSendSeconds", json!(31)),
@@ -69,6 +72,7 @@ fn set_validates_per_key_and_mirrors_to_file() {
         ("keys.bindings", json!({"nav.down": "j"})),
         ("keys.bindings", json!({"bad id!": ["j"]})),
         ("no.such.key", json!(1)),
+        ("attachments.saveFolder", json!("Documents/x")),
         ("ai.auto.summaries", json!("yes")),
         ("ai.auto.maxRequestsPerDay", json!(0)),
         ("ai.auto.maxTokensPerDay", json!(999)),
@@ -488,5 +492,25 @@ fn version_2_file_signatures_move_into_the_library() {
     for acc in ["acc-m", "acc-g"] {
         let i = t.db.identity_list(Some(acc)).unwrap().remove(0);
         assert_eq!((i.signature_html.as_str(), i.reply_signature_html.as_str()), ("<p>Shared</p>", "<p>Shared</p>"));
+    }
+}
+
+#[test]
+fn reading_pane_keys_default_and_validate() {
+    let t = open_with(None);
+    let v = t.s.snapshot().unwrap().values;
+    assert_eq!(v["layout.readingPane"], json!("off"));
+    assert_eq!(v["layout.paneListWidth"], json!(380));
+    assert_eq!(v["reading.paneMarkReadAfter"], json!(2));
+    assert_eq!(t.s.set("layout.readingPane", &json!("right")).unwrap(), json!("right"));
+    assert!(t.s.set("layout.readingPane", &json!("below")).is_err());
+    assert_eq!(t.s.set("layout.paneListWidth", &json!(420)).unwrap(), json!(420));
+    assert!(t.s.set("layout.paneListWidth", &json!(299)).is_err());
+    assert!(t.s.set("layout.paneListWidth", &json!(1201)).is_err());
+    for ok in [json!(0), json!(1), json!(2), json!(5), Value::Null] {
+        assert_eq!(t.s.set("reading.paneMarkReadAfter", &ok).unwrap(), ok);
+    }
+    for bad in [json!(3), json!(-1), json!(1.5), json!("2")] {
+        assert!(t.s.set("reading.paneMarkReadAfter", &bad).is_err(), "{bad}");
     }
 }

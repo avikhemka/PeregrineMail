@@ -59,7 +59,7 @@ async function snoozeTop(app, n, presets = []) {
     await app.press("h");
     await waitFor(app, async () => (await alerts(app)).when, "snooze picker open");
     await app.press(`mod+${presets[i] ?? "1"}`);
-    await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
+    await app.until((x) => !x.dialogs.some((d) => /^Remind me/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
     snoozed.push(row);
   }
   return snoozed;
@@ -619,7 +619,7 @@ test("Snooze picker: J/K/↓/↑/Tab stay in the picker; Esc closes it and nothi
   assert.equal(s.cursor.id, before.cursor.id);
   await app.press("g h");
   await app.until((x) => x.title === "Reminders", "Snoozed");
-  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("Nothing snoozed, no reminders."))), "Snoozed is empty");
+  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("No reminders."))), "Snoozed is empty");
 });
 
 test("Composer: J, K, Enter, G-sequences, Tab never reach the list or switch views (focus in a field or on a button); Esc closes it keeping the draft", { covers: ["nav.down@composer", "nav.up@composer", "nav.back@composer", ...GO.map(([id]) => `${id}@composer`), "split.next@composer", "split.prev@composer"], query: { splits: null } }, async (app) => {
@@ -963,7 +963,7 @@ test("Holding Space in the list opens once: the key repeat never Quick Looks or 
   const target = s.rows.find((r) => r.id === "t3-acc1");
   for (let i = 0; i < target.index; i++) await app.press("j");
   await app.until((x) => x.cursor?.id === "t3-acc1", "cursor on t3-acc1");
-  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   await app.page.keyboard.down("Space");
   for (let i = 0; i < 6; i++) {
     await sleep(40);
@@ -973,11 +973,11 @@ test("Holding Space in the list opens once: the key repeat never Quick Looks or 
   await app.settle();
   s = await app.until((x) => x.thread?.id === "t3-acc1", "Space opened t3-acc1");
   await sleep(200);
-  const q1 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q1 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   assert.equal(q1, q0, "no Quick Look from the held key's repeat");
   // A fresh Space press in the conversation is Quick Look again.
   await app.press("space");
-  await waitFor(app, async () => ((await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0)) > q0 ? true : null), "a new Space press Quick Looks");
+  await waitFor(app, async () => ((await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0)) > q0 ? true : null), "a new Space press Quick Looks");
 });
 
 test("Space opens a search result (and saves the query); Space typed in the search field is a space", { covers: ["thread.open@search", "thread.open@typing"] }, async (app) => {

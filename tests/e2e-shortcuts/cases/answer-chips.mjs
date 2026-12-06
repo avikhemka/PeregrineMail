@@ -11,11 +11,6 @@
 
 import { test, assert } from "../lib/harness.mjs";
 
-// Send flow (0.2.16): with "Send and mark done" on (the default), ⌘↵ on a reply also marks the
-// conversation done and moves on. Cases that watch the chip row after sending turn it off, so
-// ⌘↵ just sends and the conversation stays on screen.
-const stayOnSend = (values) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values }));
-const STAY = { init: stayOnSend, initArg: { "compose.sendAndMarkDone": false } };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const Q = { chips: "1" };
@@ -136,7 +131,7 @@ async function chipKeysInert(app, what, keys = CHIP_KEYS) {
 
 // ── picking ─────────────────────────────────────────────────────────────
 
-test("1 on a prepared chip: Reply all opens with the finished reply in the same step (no request); ⌘↵ queues it and the row reads 'You replied…'", { ...STAY, query: Q, covers: ["chips.pick1@chips", "chips.pick1@ai-summary"] }, async (app) => {
+test("1 on a prepared chip: Reply all opens with the finished reply in the same step (no request); ⌘↵ queues it and the row reads 'You replied…'", { query: Q, covers: ["chips.pick1@chips", "chips.pick1@ai-summary"] }, async (app) => {
   let s = await openFixture(app);
   assert.equal(s.chips.length, 4);
   assert.deepEqual(s.chips.map((c) => c.marker), ["•", "?", "→", null]);
@@ -156,7 +151,8 @@ test("1 on a prepared chip: Reply all opens with the finished reply in the same 
   // The signature and the quote come after the draft, once.
   await sleep(200);
   assert.equal(await app.eval(() => document.querySelectorAll("section.composer .ed-body [data-peregrine-quote]").length), 1, "one quote");
-  await app.press("mod+enter");
+  // ⌘⇧↵: send and stay (⌘↵ marks the conversation done and opens the next, CMP-8).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: the row is quiet");
   assert.match(s.rowText, /You replied just now/);
 });
@@ -475,7 +471,7 @@ test("⌘Z right after a prepared draft lands removes the whole draft in one ste
   assert.doesNotMatch(s.composer.status ?? "", /Draft removed/);
 });
 
-test("Send later on a chip draft with a blank: the first time picked holds it ('choose the time again'); the second schedules", { ...STAY, query: Q }, async (app) => {
+test("Send later on a chip draft with a blank: the first time picked holds it ('choose the time again'); the second schedules", { query: Q }, async (app) => {
   await openFixture(app);
   await app.press("2");
   await cpUntil(app, (x) => x.question?.focused, "question");
@@ -488,13 +484,14 @@ test("Send later on a chip draft with a blank: the first time picked holds it ('
   assert.ok(s.composer, "not scheduled");
   await app.press("mod+shift+l");
   await app.page.waitForSelector("[role=dialog].when");
-  await app.press("mod+1");
+  // ⌘⇧↵ on the first preset: schedule and stay on the conversation (⌘↵'s mark done would move on).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer, "scheduled");
   // The row says it is scheduled, not that he replied.
   s = await cpUntil(app, (x) => /Reply scheduled for/.test(x.rowText ?? ""), "row: scheduled");
 });
 
-test("Undo send: the row is live again and the draft reopens with its chip status and two-step ⌘↵", { ...STAY, query: Q }, async (app) => {
+test("Undo send: the row is live again and the draft reopens with its chip status and two-step ⌘↵", { query: Q }, async (app) => {
   await openFixture(app);
   await app.press("2");
   await cpUntil(app, (x) => x.question?.focused, "question");
@@ -502,7 +499,7 @@ test("Undo send: the row is live again and the draft reopens with its chip statu
   await cpUntil(app, (x) => x.composer?.phase === "flags", "one blank", 6000);
   await app.press("mod+enter");
   await cpUntil(app, (x) => /1 blank left/.test(x.composer?.confirm ?? ""), "held once");
-  await app.press("mod+enter");
+  await app.press("mod+shift+enter"); // send and stay on the conversation (⌘↵ would move on)
   await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: You replied");
   await app.press("z");
   let s = await cpUntil(app, (x) => x.composer, "undone: the draft reopened", 4000);
@@ -873,4 +870,83 @@ test("Settings › AI › Answer chips by keyboard: ↓/↑ through the switches
   await untilDom(app, (x) => x.forgot === 1 && !x.confirm, "forgotten");
   await untilFocusRow(app, (id) => id === "ai.chipsForget", "the cursor back on Forget everything learned");
   assert.equal((await app.state()).settingsSection, "AI");
+});
+
+// ── speed (docs/ai-speed-and-cost.md §2, §6.3) ─────────────────────────────
+
+test("⇧S on a conversation whose chips are stored and current: the row is there, nothing is requested", { query: Q, covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await openFixture(app);
+  const before = count(s.aiLog, "chips");
+  await app.press("shift+s");
+  await app.settle(300);
+  s = await cp(app);
+  assert.equal(s.state, "ready");
+  assert.equal(s.chips.length, 4);
+  assert.equal(count(s.aiLog, "chips"), before, "no chips request");
+});
+
+const STREAM = { chips: "stream" };
+const streaming = () => !!document.querySelector("[data-pg-chiprow][data-pg-chip-streaming]");
+
+test("Streamed chips (?chips=stream): they paint as they arrive; 3 before chip 3 is painted does nothing; once painted 3 works", { query: STREAM, covers: ["chips.pick3@chips"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "loading", "loading row");
+  // "Approve" waits for a chip that sets a condition ("Approve, cap at…"): both paint at once.
+  s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "first chips painted", 4000);
+  assert.ok(await app.eval(streaming), "the row says it is still streaming");
+  assert.deepEqual(s.chips.map((c) => c.label), ["Approve PO-4471", "Approve, cap at…"]);
+  // A chip that needs his fact asks before it drafts, even before its plan has arrived.
+  assert.equal(s.chips[1].marker, "?");
+  // 3 is not on screen yet: nothing anywhere.
+  s = await chipKeysInert(app, "chip 3 not painted", ["3"]);
+  assert.equal(s.chips.length < 3, true);
+  // The hand-off is never painted early (its recipient comes with the plan): chip 3 is the hold.
+  s = await cpUntil(app, (x) => x.chips.length >= 3, "chip 3 painted", 4000);
+  const painted = s.chips.slice(0, 3).map((c) => c.label);
+  assert.equal(painted[2], "Hold, need the GRN");
+  await app.press("3");
+  s = await cpUntil(app, (x) => x.composer?.title === "Reply", "3 opened the hold reply", 4000);
+  await app.press("mod+shift+backspace");
+  // The whole set lands: the painted chips keep their digits, the hand-off follows.
+  s = await cpUntil(app, (x) => !x.composer && x.state === "ready" && x.chips.length === 4, "the whole set", 6000);
+  assert.ok(!(await app.eval(streaming)), "done streaming");
+  assert.deepEqual(s.chips.slice(0, 3).map((c) => c.label), painted, "digits 1–3 as painted");
+  assert.equal(s.chips[3].label, "Ask Sita to release");
+});
+
+test("Streamed chips: 1 as soon as chip 1 is painted opens its composer at once", { query: STREAM, covers: ["chips.pick1@chips"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "chip 1 painted", 4000);
+  await app.press("1");
+  const s = await cpUntil(app, (x) => x.composer?.title === "Reply all", "Reply all opened", 4000);
+  assert.ok(s.picks >= 1, "a pick logged");
+  await cpUntil(app, (x) => (x.composer?.own ?? "").length > 0, "the draft streams in", 6000);
+});
+
+test("Streamed chips: ⇧S again while they stream sends nothing more (one request in total)", { query: STREAM }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "chip 1 painted", 4000);
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length === 4 && !x.composer, "the whole set", 6000);
+  await app.settle(200);
+  s = await cp(app);
+  assert.equal(count(s.aiLog, "chips"), 1, "one chips request");
+});
+
+test("Streamed chips: ⇧S while a background chips call runs joins it; its chips paint as they stream (one request in total)", { query: STREAM, covers: ["ai.summarize@thread"] }, async (app) => {
+  const open = await app.openThread();
+  const tid = open.thread.id;
+  // The automatic queue's call (ai.chips.auto) on this conversation, started behind the screen.
+  await app.eval((id) => window.__peregrineMock.chipsBackground(id), tid);
+  await app.settle(100);
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "the joined call's chips painted", 4000);
+  assert.ok(await app.eval(streaming), "painted while it streams");
+  s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length === 4 && !(x.composer), "the whole set", 6000);
+  await app.settle(200);
+  s = await cp(app);
+  assert.equal(count(s.aiLog, "chips"), 1, "one chips request: ⇧S joined the background call");
 });

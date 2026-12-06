@@ -16,6 +16,7 @@
 
 pub mod commands;
 mod moves;
+pub mod remind;
 #[cfg(test)]
 mod tests;
 pub mod thinklater;
@@ -50,7 +51,7 @@ const PENDING_TASKS_KEY: &str = "workflow.pendingTasks";
 /// Setting: threads that came back (badge + inbox pin).
 const RETURNED_KEY: &str = "workflow.returned";
 /// Setting: snoozeId → the categories it moved between.
-const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
+pub(crate) const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
 /// Returned entries older than this are dropped (their inbox lift too).
 pub const RETURNED_RETENTION_SECS: i64 = 14 * 86_400;
 pub const MAX_FOLLOW_UP_DAYS: u32 = 365;
@@ -142,6 +143,18 @@ struct ReturnedEntry {
     /// followUp fired without a sync pass (R16).
     #[serde(default)]
     unchecked: bool,
+    /// followUp in "regardless" mode: shown as "Reminder", not "No reply" (someone may have
+    /// written; docs/remind-me.md §5).
+    #[serde(default)]
+    regardless: bool,
+    /// followUp: it waited on a message the user sent (else the marker says "Reminder").
+    /// Entries from before 0.2.18 had one.
+    #[serde(default = "yes")]
+    sent_by_me: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl ReturnedEntry {
@@ -153,6 +166,23 @@ impl ReturnedEntry {
             reason: self.reason.clone(),
             sent_at: self.sent_at,
             unchecked: self.unchecked,
+            regardless: self.regardless,
+            sent_by_me: self.sent_by_me,
+            inject: self.inject,
+        }
+    }
+
+    fn from_view(v: &ReturnedView) -> Self {
+        Self {
+            account_id: v.account_id.clone(),
+            thread_id: v.thread_id.clone(),
+            returned_at: v.returned_at,
+            reason: v.reason.clone(),
+            inject: v.inject,
+            sent_at: v.sent_at,
+            unchecked: v.unchecked,
+            regardless: v.regardless,
+            sent_by_me: v.sent_by_me,
         }
     }
 }
@@ -462,13 +492,17 @@ impl Workflow {
     }
 
     fn returned_remove(&self, thread_ids: &[String]) -> Result<()> {
-        let mut v = self.returned_entries();
-        let n = v.len();
-        v.retain(|e| !thread_ids.contains(&e.thread_id));
-        if v.len() != n {
-            self.returned_save(&v)?;
+        self.returned_take(thread_ids).map(|_| ())
+    }
+
+    /// Drop these threads' entries; returns them (Z puts them back with `returned_add`).
+    fn returned_take(&self, thread_ids: &[String]) -> Result<Vec<ReturnedEntry>> {
+        let (gone, keep): (Vec<ReturnedEntry>, Vec<ReturnedEntry>) =
+            self.returned_entries().into_iter().partition(|e| thread_ids.contains(&e.thread_id));
+        if !gone.is_empty() {
+            self.returned_save(&keep)?;
         }
-        Ok(())
+        Ok(gone)
     }
 
     pub fn returned_list(&self) -> Vec<ReturnedView> {
@@ -532,6 +566,7 @@ impl Workflow {
                     until,
                     original_folder_ids: folders.clone(),
                     original_label_ids: labels,
+                    if_no_reply: true,
                 },
                 now,
             )?;
@@ -546,7 +581,7 @@ impl Workflow {
         self.returned_remove(&threads)?;
         // Snoozing a Think later conversation is a decision: it leaves the pile (otherwise its
         // return to the inbox would stay hidden as parked).
-        let unpiled = self.tl_drop(&threads)?;
+        let unpiled = !self.tl_drop(&threads)?.is_empty();
         drop(_g);
         self.events.changed();
         if unpiled {
@@ -576,6 +611,7 @@ impl Workflow {
                 until,
                 original_folder_ids: s.original_folder_ids,
                 original_label_ids: s.original_label_ids,
+                if_no_reply: s.if_no_reply,
             },
             now,
         )?;
@@ -641,9 +677,16 @@ impl Workflow {
     }
 
     /// Due or replied-to: move back, mark woken, remember as returned.
+    /// A reply on a "regardless" snooze (docs/remind-me.md §6.2) brings it back now and, in the
+    /// same transaction, starts a "regardless" follow-up at the snooze's time: the follow-up
+    /// fire path brings it back again then, wherever the user has put it.
     fn return_snooze(&self, s: &Snooze, reason: &str, now: i64, cats_map: &mut BTreeMap<String, SnoozeCats>) -> Result<ReturnedEntry> {
         self.move_back(s, cats_map);
-        self.appdb.snooze_wake(&s.id, now)?;
+        if reason == REASON_REPLY && !s.if_no_reply && s.until > now {
+            self.appdb.snooze_wake_then_watch(s, now)?;
+        } else {
+            self.appdb.snooze_wake(&s.id, now)?;
+        }
         Ok(ReturnedEntry {
             account_id: s.account_id.clone(),
             thread_id: s.thread_id.clone(),
@@ -652,6 +695,8 @@ impl Workflow {
             inject: false,
             sent_at: None,
             unchecked: false,
+            regardless: false,
+            sent_by_me: false,
         })
     }
 
@@ -691,7 +736,8 @@ impl Workflow {
                 due,
                 cancel_on_reply,
                 sent_message_id: mine.filter(|_| !answered).map(|m| m.id.as_str()),
-                sent_hmid: mine.map(|m| m.hmid.as_str()).filter(|h| !h.is_empty()),
+                // Answered already: no message of mine is waiting (baseline now, marker "Reminder").
+                sent_hmid: mine.filter(|_| !answered).map(|m| m.hmid.as_str()).filter(|h| !h.is_empty()),
                 sent_at: if answered { Some(now) } else { mine.map(|m| m.date) },
             },
             now,
@@ -813,6 +859,7 @@ impl Workflow {
                 }
             }
         }
+        let mine = follow_up_mine(f);
         if unchecked {
             self.appdb.follow_up_fire_unchecked(&f.id, now)?;
         } else {
@@ -824,8 +871,10 @@ impl Workflow {
             returned_at: now,
             reason: REASON_FOLLOW_UP.into(),
             inject,
-            sent_at: Some(f.sent_at.unwrap_or(f.created_at)),
+            sent_at: mine.then(|| f.sent_at.unwrap_or(f.created_at)),
             unchecked,
+            regardless: !f.cancel_on_reply,
+            sent_by_me: mine,
         }))
     }
 
@@ -948,7 +997,7 @@ impl Workflow {
         let mut returned = Vec::new();
         let mut cats_map = self.snooze_cats_map();
         for s in &snoozes {
-            if msgs.iter().any(|m| m.thread_id == s.thread_id && m.is_reply_from_other(&me, s.created_at)) {
+            if msgs.iter().any(|m| m.thread_id == s.thread_id && m.is_human_reply_from_other(&me, s.created_at)) {
                 returned.push(self.return_snooze(s, REASON_REPLY, now, &mut cats_map)?);
             }
         }
@@ -1032,7 +1081,7 @@ impl Workflow {
             let Some(msgs) = self.mail.with_conn(|c| moves::thread_messages(c, &s.account_id, &s.thread_id))? else {
                 return Ok(()); // mail DB not ready: the mail:changed path will catch replies
             };
-            if msgs.iter().any(|m| m.is_reply_from_other(&me, s.created_at)) {
+            if msgs.iter().any(|m| m.is_human_reply_from_other(&me, s.created_at)) {
                 returned.push(self.return_snooze(s, REASON_REPLY, now, &mut cats_map)?);
             }
         }
@@ -1106,4 +1155,11 @@ impl crate::accounts::purge::AccountDataOwner for Workflow {
     fn account_removed(&self, account_id: &str) {
         self.forget_account(account_id);
     }
+}
+
+/// The follow-up waits on a message the user sent (the "No reply · sent …" marker). A reminder
+/// set on a conversation with no message of mine (a newsletter, mail I only received), or one
+/// already answered, has neither id.
+pub(crate) fn follow_up_mine(f: &FollowUp) -> bool {
+    f.sent_message_id.is_some() || f.sent_hmid.is_some()
 }

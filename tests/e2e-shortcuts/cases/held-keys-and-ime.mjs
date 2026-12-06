@@ -148,7 +148,7 @@ test("Holding J keeps moving the cursor (moving keys repeat)", { covers: ["heldK
 test("Holding ⌫ in Snoozed unsnoozes one conversation, not every one", { covers: ["heldKey.once@snoozed"] }, async (app) => {
   for (let i = 0; i < 3; i++) {
     await app.press("h");
-    await app.until((s) => has(s, "Snooze until"), "snooze picker");
+    await app.until((s) => has(s, "Remind me"), "snooze picker");
     await app.press("enter");
     await app.until((s) => !s.dialogs.length, "snoozed");
     await sleep(80);
@@ -206,15 +206,15 @@ test("Palette ↵ held on 'Move or label…': the picker opens and stays open; n
   assert.ok(s.rows.some((r) => r.id === s0.cursor.id) || s1.rows.some((r) => r.id === s0.cursor.id), "the cursor conversation is still in the Inbox");
 });
 
-test("Palette ↵ held on 'Snooze…': the time picker opens and stays open; nothing is snoozed", { covers: ["heldKey.once@palette"] }, async (app) => {
+test("Palette ↵ held on 'Remind me…' (typed 'snooze'): the time picker opens and stays open; no reminder is set", { covers: ["heldKey.once@palette"] }, async (app) => {
   await app.until((s) => s.rows.length && s.cursor, "list");
-  await paletteTo(app, "snooze", "Snooze…");
+  await paletteTo(app, "snooze", "Remind me…");
   await hold(app, "Enter", 4, 60);
-  await app.until((x) => has(x, "Snooze until"), "snooze picker open");
+  await app.until((x) => has(x, "Remind me"), "snooze picker open");
   await sleep(300);
   const s1 = await app.state();
-  assert.ok(has(s1, "Snooze until"), "the picker is still open");
-  assert.ok(!s1.toasts.some((t) => /Snoozed until/.test(t)), `nothing snoozed (toasts: ${s1.toasts})`);
+  assert.ok(has(s1, "Remind me"), "the picker is still open");
+  assert.ok(!s1.toasts.some((t) => /^Reminder /.test(t)), `no reminder set (toasts: ${s1.toasts})`);
 });
 
 test("Move picker in a conversation, ↵ held: moved once, no Reply all on the next conversation", { covers: ["heldKey.once@move-picker"] }, async (app) => {
@@ -248,7 +248,7 @@ test("Holding Space in a long conversation keeps paging; a held Space in the lis
   await sleep(200);
   const after = await tv();
   assert.ok(after.top > 1.5 * (t.step - 40), `a held Space paged more than once (scrollTop ${after.top}, page ${t.step - 40})`);
-  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), 0, "no Quick Look");
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0), 0, "no Quick Look");
 });
 
 test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the next, unopened send stays scheduled", { covers: ["heldKey.once@scheduled", "scheduled.sendNow@scheduled"] }, async (app) => {
@@ -476,10 +476,10 @@ test("Palette: a row picked with ↓ before the contacts land stays the row unde
   assert.equal(later.title, picked.title, `the picked row stayed "${picked.title}" (now "${later.title}")`);
 });
 
-test("Palette: ↵ double-tapped on 'Move or label…' / 'Snooze…' opens the picker and leaves it open", { covers: ["palette.enter@palette", "heldKey.once@palette"] }, async (app) => {
+test("Palette: ↵ double-tapped on 'Move or label…' / 'Remind me…' opens the picker and leaves it open", { covers: ["palette.enter@palette", "heldKey.once@palette"] }, async (app) => {
   for (const [q, title, dialog, done] of [
     ["move or", "Move or label…", "Move or label", /Moved/],
-    ["snooze", "Snooze…", "Snooze until", /Snoozed until/],
+    ["snooze", "Remind me…", "Remind me", /^Reminder /],
   ]) {
     await app.until((s) => s.rows.length && s.cursor && !s.dialogs.length, "list");
     await paletteTo(app, q, title);
@@ -568,7 +568,8 @@ test("Shortcut recorder: a held key records once (Y, not Y Y Y)", { covers: ["se
   await hold(app, "y", 4, 60);
   await app.page.waitForSelector(`${row}.is-changed:not(.is-recording)`, { timeout: 3000 });
   const chips = await app.eval((sel) => [...document.querySelectorAll(`${sel} .set-key-btn`)].map((b) => b.textContent.trim()), row);
-  assert.deepEqual(chips, ["Y"], `recorded ${JSON.stringify(chips)}`);
+  // The recorder replaces the clicked shortcut (⌘B, the first); ⌘\ stays.
+  assert.deepEqual(chips, ["Y", "⌘\\"], `recorded ${JSON.stringify(chips)}`);
 });
 
 // ── composer: wrong-From confirmation (CMP-10) ──────────────────────────
@@ -637,13 +638,13 @@ for (const how of ["composing", "229"]) {
   test(`IME (${how}): ↵ / Esc in the snooze time field snooze nothing and keep the picker open`, { covers: ["ime.keys@when-picker"] }, async (app) => {
     const a = (await app.until((s) => s.rows.length && s.cursor, "list")).rows[0];
     await app.press("h");
-    await app.until((s) => has(s, "Snooze until"), "When picker");
+    await app.until((s) => has(s, "Remind me"), "When picker");
     await app.type("2w");
     await imeKey(app, "Enter", how);
     await imeKey(app, "Escape", how);
     await sleep(200);
     const s1 = await app.state();
-    assert.ok(has(s1, "Snooze until") && ids(s1).includes(a.id), "nothing snoozed, the picker is still open");
+    assert.ok(has(s1, "Remind me") && ids(s1).includes(a.id), "nothing snoozed, the picker is still open");
     assert.equal(await app.eval(() => document.querySelector("[role=dialog].when input")?.value), "2w");
     await app.press("enter");
     await app.until((s) => !s.dialogs.length && !ids(s).includes(a.id), "a real ↵ snoozes it");

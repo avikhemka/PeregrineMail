@@ -116,7 +116,7 @@ describe("groups, order and counts", () => {
     expect(counted).toEqual(["inbox", "thinklater"]);
     expect(html).toContain(`data-tip="Inbox  ·  112 unread" data-cmd="go.inbox"`);
     expect(html).toContain(`data-tip="Think later  ·  3 to think about\nParked with no date. Back when you choose." data-cmd="go.thinkLater" aria-label="Think later  ·  3 to think about"`);
-    expect(html).toContain(`data-tip="Reminders\nSnoozed or reminded. Back at the time you picked." data-cmd="go.snoozed" aria-label="Reminders"`);
+    expect(html).toContain(`data-tip="Reminders\nBack in your Inbox at the time you picked." data-cmd="go.snoozed" aria-label="Reminders"`);
   });
 
   it("Scheduled sits in records between Drafts and Sent while present, else under More; failed sends are danger", () => {

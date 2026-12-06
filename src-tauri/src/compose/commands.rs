@@ -186,3 +186,16 @@ pub async fn contacts_search(
 ) -> CmdResult<Vec<super::recency::ContactHit>> {
     blocking(&c, move |c| c.contacts_search(&query, limit.unwrap_or(8) as usize)).await
 }
+
+/// A forward's originals that weren't downloaded at creation: adopt what is on disk now
+/// (`ask`: ask the engine again for the rest). docs/attachments.md §3.5 step 3.
+#[tauri::command]
+pub async fn draft_refresh_files(c: State<'_, Arc<Compose>>, draft_id: String, ask: Option<bool>) -> CmdResult<DraftState> {
+    blocking(&c, move |c| c.draft_refresh_files(&draft_id, ask.unwrap_or(false))).await
+}
+
+/// "+ N from earlier messages": attach the conversation's other files (§3.5 step 4).
+#[tauri::command]
+pub async fn draft_add_thread_files(c: State<'_, Arc<Compose>>, draft_id: String) -> CmdResult<DraftState> {
+    blocking(&c, move |c| c.draft_add_thread_files(&draft_id)).await
+}

@@ -124,7 +124,7 @@ const TIP_VERB: Record<string, string> = {
   spam: "marked {n} as spam",
   moved: "moved {n}",
   muted: "muted {n}",
-  snoozed: "snoozed {n}",
+  snoozed: "set reminders on {n}",
   thinking: "put {n} on Think later",
 };
 

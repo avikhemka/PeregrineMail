@@ -1,19 +1,23 @@
 import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { bulkCount } from "../lib/overlay/actions";
 import { whenIdle } from "../lib/idle";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
-import { chordFromEvent, keymap } from "../lib/keys";
+import { chordFromEvent, isEditableTarget, keymap } from "../lib/keys";
 import { chordOptions, moreCmds } from "./chordHint";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
-import { ThreadList } from "../features/threads/ThreadList";
+import { ROW_H, ROW_H_PANE, ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
 import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
+import { DwellTimer, PaneFollower, followMode } from "../features/thread/paneFollow";
+import { PaneDivider, PaneEmpty, PaneSelection, PaneServerRow, syncDividerAria } from "../features/thread/PaneParts";
+import { PANE_LIST_DEFAULT, clampListWidth, paneFits } from "../features/settings/layout";
 import { installImageTrustRefresh, onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
 import { readingApi } from "../features/thread/readingApi";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
@@ -45,12 +49,13 @@ import { useAppData, type AccountLive } from "./data";
 import { useCommand } from "./keyboard";
 import { accountColor, accountShortName } from "../lib/format";
 import { Sidebar, useRail, type SidebarExtra } from "./Sidebar";
-// M4 workflow: snooze, scheduled sends, split inbox.
+// M4 workflow: Remind me (docs/remind-me.md), scheduled sends, split inbox.
 import { WhenPicker } from "../features/snooze/WhenPicker";
 import { SnoozedView } from "../features/snooze/SnoozedView";
-import { cancelThreadReminders, clearReturnedBadge, lastSnoozeAt, setThreadReminder, snoozeThreads, startSnoozeEvents, undoLastSnooze } from "../features/snooze/controller";
-import { remindStore } from "../features/snooze/remindStore";
-import { REMIND_PRESETS, modeText, remindValidator } from "../features/snooze/remind";
+import { clearReturnedBadge, editReminder, lastRemindAt, remindThreads, removeReminders, startSnoozeEvents, undoLastRemind } from "../features/snooze/controller";
+import { remindStore, useReminders } from "../features/snooze/remindStore";
+import { REMIND_TITLE_TIP, remindValidator } from "../features/snooze/remind";
+import { noteRemindApplied } from "../features/snooze/timings";
 import { startSendNotices } from "../features/scheduled/notices";
 import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
@@ -60,11 +65,11 @@ import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
-import { nextSnoozed } from "../features/snooze/model";
+import { nextSnoozed, remindTitle } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
 import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
-import { getSetting, useSettings } from "../features/settings/store";
+import { getSetting, readingPaneNow, toggleReadingPane, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
@@ -203,6 +208,12 @@ function noticeToast(n: Notice) {
   });
 }
 
+/** The caret is in a field of the list column (the search field): a preview there is not a read. */
+const typingInList = () => {
+  const a = document.activeElement;
+  return !!a && isEditableTarget(a) && !!a.closest(".main-listcol");
+};
+
 export function Shell() {
   const { accounts: accountList, mailboxes, mailboxesAsOf, myEmails, reloadAccounts } = useAppData();
   const accountsArr = accountList ?? [];
@@ -263,22 +274,20 @@ export function Shell() {
   const { splits, reload: reloadSplits } = useSplits({ syncing });
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
-  const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
   // Think later until… (⌥T): the When picker for these conversations.
   const [thinkPick, setThinkPick] = useState<ThreadRow[] | null>(null);
-  // E3: the Remind picker on a thread (H on a thread with a reminder, or one outside the inbox
-  // whose last message is yours; palette "Remind me…").
-  const [remindPick, setRemindPick] = useState<{ row: ThreadRow; ifNoReply: boolean } | null>(null);
-  /** ⌘⇧H / Tab → mode in the Remind picker. On a thread that already has a reminder it is
-   *  saved at once, at the same time (as the composer does); otherwise the next pick uses it. */
+  // Remind me (H, docs/remind-me.md §3): one picker for the targets in every context.
+  const [remindPick, setRemindPick] = useState<{ rows: ThreadRow[]; ifNoReply: boolean } | null>(null);
+  /** The one conversation the picker edits (it has a reminder), if any. */
+  const remindEditing = () => (remindPick && remindPick.rows.length === 1 && !pickAll.current ? remindStore.get(remindPick.rows[0].id) : undefined);
+  /** Tab / ⌘⇧H / the options row → mode, used by the pick (↵ alone keeps an existing
+   *  reminder's time with the new mode; Esc leaves it as it was). */
   const setRemindMode = (ifNoReply: boolean) => {
     const p = remindPick;
     if (!p || p.ifNoReply === ifNoReply) return;
     setRemindPick({ ...p, ifNoReply });
-    const cur = remindStore.get(p.row.id);
-    if (cur && cur.due * 1000 > Date.now()) void setThreadReminder(p.row, new Date(cur.due * 1000), ifNoReply);
   };
-  /** ACT-4: the snooze / move picker is for everything selected (the rows in the pickers are
+  /** ACT-4: the Remind / move picker is for everything selected (the rows in the pickers are
    *  the loaded ones; the rest comes from Rust when the choice is made). */
   const pickAll = useRef<AllSelection | null>(null);
   const [splitEditor, setSplitEditor] = useState<string | null | false>(false);
@@ -290,6 +299,7 @@ export function Shell() {
   useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
   useEffect(() => startSnoozeEvents(), []);
   useEffect(() => remindStore.start(), []);
+  useReminders(); // the Reminders header counts both kinds
   useEffect(() => startSendNotices(), []);
   // ACT-6: muted markers in the list and the conversation header.
   useEffect(() => void muteStore.load(), []);
@@ -378,9 +388,33 @@ export function Shell() {
   const lastTriageAt = useRef(0);
   const now = useToday(version);
 
+  // ── Reading pane (docs/reading-pane.md) ──
+  // `openId` keeps its meaning: the conversation owns the keyboard (thread context). In the pane
+  // layout it is set only while the pane region is active; `paneId` is what the pane shows (the
+  // list cursor's conversation, followed by paneFollow.ts, or `openId`).
+  const settingsState = useSettings();
+  const paneSetting = readingPaneNow(settingsState);
+  const paneListWant = settingsState.values["layout.paneListWidth"] ?? PANE_LIST_DEFAULT;
+  const mainRef = useRef<HTMLElement>(null);
+  // Measured before the first paint (a layout effect below); false until then, so a window that is
+  // too narrow never shows the pane for a frame.
+  const [paneFit, setPaneFit] = useState(false);
+  const pane = paneSetting && paneFit && !focusOn && panel === null;
+  const [followId, setFollowId] = useState<string | null>(null);
+  const [follower] = useState(() => new PaneFollower(setFollowId, SEARCH_WARM_QUIET_MS));
+  /** The last cursor move came from a held key's auto-repeat (the pane waits for it to stop). */
+  const moveRepeat = useRef(false);
+  /** Snoozed's cursor (SnoozedView reports it): the pane follows it there. */
+  const [snzCursor, setSnzCursor] = useState<string | null>(null);
+  const paneId = pane ? (openId ?? followId) : null;
+  const paneMarkAfter = settingsState.values["reading.paneMarkReadAfter"];
+
   // Latest values for callbacks that outlive a render (send-and-mark-done).
-  const live = useRef({ rows, view, openId });
-  live.current = { rows, view, openId };
+  const live = useRef({ rows, view, openId, pane, paneId, paneMarkAfter });
+  live.current = { rows, view, openId, pane, paneId, paneMarkAfter };
+  /** Something covers the pane (a dialog, or the Insights page): its dwell never marks read
+   *  (reading pane §6). Set below, where `modal` is worked out. */
+  const paneCovered = useRef(false);
 
   // Bench hook (dev and bench builds only): check the first `n` rows of the list, loading
   // pages as needed (bench/ui/run.mjs, ui.bulk_done_*). Returns how many were checked.
@@ -481,9 +515,10 @@ export function Shell() {
   // undoes the E); U marks it unread again. It runs when the conversation is actually on
   // screen (ThreadView onShown), whatever opened it (Enter, J/K, after an action, Snoozed, an
   // AI answer's source, Drafts); threads skipped past with J and prefetches are never marked.
-  const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
-  const onThreadShown = (id: string) => {
-    if (!markReadOnOpen || id !== live.current.openId) return;
+  const markReadOnOpen = settingsState.values["reading.markReadOnOpen"] !== false;
+  const markReadOnOpenRef = useRef(markReadOnOpen);
+  markReadOnOpenRef.current = markReadOnOpen;
+  const markRead = (id: string) => {
     const r = live.current.rows;
     const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
     const row = at >= 0 ? r.get(at) : (focusRow(id) ?? rowFromDetail(id));
@@ -493,6 +528,36 @@ export function Shell() {
     } catch {
       /* not possible here: leave it unread */
     }
+  };
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  // Reading pane §6: a conversation previewed beside the list counts as read after it has been
+  // on screen `reading.paneMarkReadAfter` seconds (the window visible); moving on, U, a modal or
+  // a layout switch cancels it.
+  // While the caret is in the search field the top hit only previews: typing a query and
+  // pausing is not reading it. The dwell waits until the field is left (submit, J, a click).
+  const [dwell] = useState(
+    () =>
+      new DwellTimer((id) => {
+        const l = live.current;
+        if (!(l.pane && !l.openId && l.paneId === id) || paneCovered.current) return;
+        if (typingInList()) return dwell.start(id, Math.max(0.5, l.paneMarkAfter ?? 0));
+        markReadRef.current(id);
+      }),
+  );
+  /** The conversation marked read on open for the current showing (one mark per open, however
+   *  it was opened: onShown, ↵ on a conversation already beside the list, a click into the pane). */
+  const markedOpen = useRef<string | null>(null);
+  const markOpenRead = (id: string) => {
+    if (markedOpen.current === id) return;
+    markedOpen.current = id;
+    markRead(id);
+  };
+  const onThreadShown = (id: string) => {
+    if (!markReadOnOpen) return;
+    const l = live.current;
+    if (id === l.openId) return markOpenRead(id);
+    if (l.pane && !l.openId && id === l.paneId && !paneCovered.current) dwell.start(id, paneMarkAfter);
   };
 
   /** A focus queue row with every pending change on it (the list may not hold that row). */
@@ -519,11 +584,19 @@ export function Shell() {
       return true;
     }
     travel.current = delta < 0 ? -1 : 1;
+    moveRepeat.current = keymap.currentRepeat;
     setSel({ index, id: row.id });
     if (openId) setOpenId(row.id);
     return true;
   };
 
+  /** Reading pane: a click on a row shows it beside the list, now; the keyboard stays in the list. */
+  const previewAt = useCallback((index: number) => {
+    const row = live.current.rows.get(index);
+    if (!row) return;
+    moveRepeat.current = false;
+    setSel({ index, id: row.id });
+  }, []);
   const openAt = useCallback(
     (index: number) => {
       const row = live.current.rows.get(index);
@@ -542,6 +615,9 @@ export function Shell() {
       // The list (and its checkboxes) is hidden now: keys act on the open thread only.
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
+      // Reading pane: ↵ / O / Space moves into a conversation already on screen (no new onShown);
+      // the region effect below marks it read at once (P1). A server-only row downloads now.
+      if (live.current.pane) follower.set(row.id);
     },
     [], // stable (reads the latest rows), so memoised rows skip re-rendering (Q3)
   );
@@ -773,7 +849,7 @@ export function Shell() {
       showToast({ key: "undo", text: "Undone", ttl: 1500 });
       return true;
     }
-    const snoozedAt = lastSnoozeAt();
+    const snoozedAt = lastRemindAt();
     // Think later (T / ⌥T) newer than anything else Z could undo: the pile goes back as it was;
     // in focus, the walk goes back to that conversation.
     const tl = lastThinkLaterAt();
@@ -808,12 +884,12 @@ export function Shell() {
       return true;
     }
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
-      // Focus: back to the snoozed conversation.
+      // Focus: back to the conversation given a reminder.
       const snoozedIds = snoozeStore.last?.threadIds ?? [];
       ledger.reverse(snoozedIds, ["snoozed"]);
       focusStore.undecide(snoozedIds);
-      // The rows come back with the requery (the cancel moves them back on the server).
-      void undoLastSnooze().then(() => {
+      // The rows come back at once; the requery follows (the cancel moves them back on the server).
+      void undoLastRemind().then(() => {
         noteViewChange(null);
         return cache.refresh();
       });
@@ -974,6 +1050,11 @@ export function Shell() {
       return true;
     }
     if (threadId) prefetchThread(threadId);
+    // Reading pane: replying to (or forwarding) the conversation previewed beside the list reads it.
+    if (threadId && live.current.pane && !live.current.openId && markReadOnOpen) {
+      dwell.cancel();
+      markRead(threadId);
+    }
     const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
     setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now(), ...(chip ? { chip } : {}) });
     return true;
@@ -999,7 +1080,7 @@ export function Shell() {
   const onReplyTarget = useCallback((tid: string, id: string | null) => {
     replyMsg.current = id ? { tid, id } : replyMsg.current?.tid === tid ? null : replyMsg.current;
   }, []);
-  const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
+  const replyMsgFor = (threadId: string) => (threadId === (openId ?? paneId) && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
   const reopenDraft = (d: DraftState, chip?: ChipComposeInit) =>
     setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now(), ...(chip ? { chip } : {}) });
@@ -1221,7 +1302,7 @@ export function Shell() {
     // A triage action taken after the discard and not yet undone is newer.
     const top = triage.overlay.newestAction;
     if (top && p.newer.has(top)) return false;
-    return p.at >= Math.max(lastSnoozeAt(), latestHeldSend()?.at ?? 0, lastMute()?.at ?? 0, latestPendingUnsubscribe()?.at ?? 0);
+    return p.at >= Math.max(lastRemindAt(), latestHeldSend()?.at ?? 0, lastMute()?.at ?? 0, latestPendingUnsubscribe()?.at ?? 0);
   };
 
   const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty", undo?: DiscardUndo) => {
@@ -1246,12 +1327,13 @@ export function Shell() {
   const passwordPrompt = useReauthAny()?.phase === "password";
   // A dialog over everything. Insights (docs/insights.md §1) is a view in the main sheet that
   // owns its keys: list keys are inert under it (modal), but G keys, ? and ⌘K still work.
-  const overlay = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt || delightPop !== null;
+  const overlay = adding || palette || !!sheet || asking || !!picker || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt || delightPop !== null;
   const insightsOpen = useInsightsOpen();
   // Mounted on the first open, then kept (hidden): Esc paints the view under it at once.
   const [insightsMounted, setInsightsMounted] = useState(false);
   if (insightsOpen && !insightsMounted) setInsightsMounted(true);
   const modal = overlay || insightsOpen;
+  paneCovered.current = modal;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   // Search submitted (↵ left the field) but its results are not on screen yet: the list still
@@ -1473,13 +1555,12 @@ export function Shell() {
   // sign-in, a password prompt and the split editor stay; the command then does nothing.
   const dismissRef = useRef<() => boolean>(() => false);
   dismissRef.current = () => {
-    const open = palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || settings !== false;
+    const open = palette || !!sheet || asking || !!picker || !!remindPick || settings !== false;
     if (!open || adding || passwordPrompt || splitEditor !== false) return false;
     setPalette(false);
     setSheet(null);
     setAsking(false);
     setPicker(null);
-    setSnoozePick(null);
     setRemindPick(null);
     setSettings(false);
     setAiFocus(null);
@@ -1493,46 +1574,28 @@ export function Shell() {
     return true;
   };
 
-  // ── M4: snooze (SNZ-1), Snoozed / Scheduled views, splits (SPL-1/4) ──
-  /** E3: H on one conversation that has a reminder, or that is outside the inbox with your
-   *  message last, opens Remind; an inbox conversation is snoozed as before. */
-  const remindTarget = (): ThreadRow | null => {
-    if (allActive() || checked.size) return null;
-    const t = targetRows();
-    if (t.length !== 1) return null;
-    const row = t[0];
-    if (remindStore.get(row.id)) return row;
-    // Think later's pile holds inbox conversations: H there snoozes them, as in the inbox.
-    const inbox = view.kind === "split" || (view.kind === "role" && (view.role === "inbox" || view.role === "thinklater"));
-    if (inbox) return null;
-    if (view.kind === "role" && view.role === "sent") return row;
-    const d = peekThread(row.id);
-    const sent = d?.messages.filter((m) => !m.draft) ?? [];
-    const last = sent[sent.length - 1];
-    return last && last.from.some((p: Participant) => myEmails.has(p.email.toLowerCase())) ? row : null;
-  };
-  const openRemindFor = (row: ThreadRow) => {
-    const f = remindStore.get(row.id);
-    setRemindPick({ row, ifNoReply: f ? f.cancelOnReply : getSetting("remind.defaultMode") !== "regardless" });
-    return true;
-  };
-  useCommand("remind.open", () => {
-    const t = targetRows();
-    return t.length === 1 ? openRemindFor(t[0]) : false;
-  }, listKeys);
-  useCommand("settings.reminders", openSettings("time", "time.remindMode"));
-  useCommand("snooze.open", () => {
-    const rt = remindTarget();
-    if (rt) return openRemindFor(rt);
+  // ── Remind me (H, docs/remind-me.md), Reminders / Scheduled views, splits (SPL-1/4) ──
+  /** H: the one Remind picker for the targets, in every context (an inbox or not, one or
+   *  many, ⌘A). On one conversation with a reminder it edits it. Mode: the setting
+   *  (`remind.defaultMode`, "if no reply") or the reminder's own. */
+  const openRemind = () => {
     if (!allRef.current && !targetRows().length) return false;
     const all = allActive();
     pickAll.current = all;
-    if (all) {
-      setSnoozePick(targetRows());
+    const def = getSetting("remind.defaultMode") !== "regardless";
+    const open = (t: ThreadRow[]) => {
+      if (!t.length) return false;
+      const one = t.length === 1 && !all ? remindStore.get(t[0].id) : undefined;
+      setRemindPick({ rows: t, ifNoReply: one ? one.ifNoReply : def });
       return true;
-    }
-    return withTargets((t) => t.length && setSnoozePick(t));
-  }, listKeys);
+    };
+    if (all) return open(targetRows()) || true;
+    return withTargets((t) => void open(t));
+  };
+  useCommand("snooze.open", openRemind, listKeys);
+  // Before 0.2.18 the palette's own "Remind me…": kept as a hidden alias (user keymaps).
+  useCommand("remind.open", openRemind, listKeys);
+  useCommand("settings.reminders", openSettings("time", "time.remindMode"));
   useCommand("go.snoozed", go("snoozed"), !overlay);
   const goScheduled = () => {
     insightsStore.hide();
@@ -1596,36 +1659,74 @@ export function Shell() {
     return true;
   });
 
-  const applySnooze = (at: Date, label: string) => {
-    const targets = snoozePick ?? [];
-    setSnoozePick(null);
+  const applyRemind = (at: Date) => {
+    const p = remindPick;
+    if (!p) return;
+    const targets = p.rows;
+    // One conversation that already has a reminder: only its time and mode change (it keeps
+    // its kind: one in the Inbox with the bell stays there; docs/remind-me.md §13).
+    const editing = remindEditing();
+    setRemindPick(null);
+    if (editing) {
+      pickAll.current = null;
+      lastTriageAt.current = 0;
+      noteRemindApplied();
+      void editReminder(editing, at, p.ifNoReply);
+      if (openId === editing.threadId && focusStore.active && !focusStore.decide(openId, "snoozed")) setOpenId(focusStore.session?.currentId ?? null);
+      return;
+    }
     const all = pickAll.current;
     pickAll.current = null;
+    // In an inbox view (a split, Think later's pile) the conversations leave it now; elsewhere
+    // they stay where they are, with the bell (docs/remind-me.md §2.1).
+    const leave = isInboxView(view) || isThinkLaterView(view);
+    const offPile = targets.some((r) => thinkLaterStore.has(r.id));
+    const opts = { leave, offPile };
     if (all) {
       // Everything selected: the loaded rows leave the list now; Rust lists the rest.
-      snoozeStore.hide(targets.map((t) => t.id));
+      if (leave) snoozeStore.hide(targets.map((t) => t.id));
       lastTriageAt.current = 0;
       endAll();
       allRows(all).then(
-        (rs) => void snoozeThreads(rs, at, label),
+        (rs) => {
+          // A Remind me that takes the conversations out of the inbox is a decision (the
+          // activity ledger's `snoozed`); one that leaves them where they are is not.
+          if (leave && rs.length) {
+            ledger.record("snoozed", focusStore.active ? "focus" : "list", "bulk", rs.map((r) => r.id));
+            noteUserRemoval();
+          }
+          void remindThreads(rs, at, p.ifNoReply, { ...opts, offPile: rs.some((r) => thinkLaterStore.has(r.id)) });
+        },
         (e) => {
           snoozeStore.unhide(targets.map((t) => t.id));
-          showToast({ tone: "danger", text: "Couldn’t snooze — put back", detail: errMsg(e) });
+          showToast({ tone: "danger", text: "Couldn’t set the reminder — put back", detail: errMsg(e) });
         },
       );
       return;
     }
     if (!targets.length) return;
-    // Move the cursor past the snoozed rows the way triage does (NAV-2).
+    lastTriageAt.current = 0;
+    noteRemindApplied();
+    if (!leave) {
+      setAllSel(null);
+      setChecked(new Map());
+      // Focus decides the conversation (it leaves the walk), so the ledger counts it too.
+      if (focusStore.active && openId && targets.some((t) => t.id === openId)) ledger.record("snoozed", "focus", targets.length > 1 ? "bulk" : currentVia(), targets.map((t) => t.id));
+      void remindThreads(targets, at, p.ifNoReply, opts);
+      if (openId && focusStore.active && targets.some((t) => t.id === openId)) {
+        if (!focusStore.decide(openId, "snoozed")) setOpenId(focusStore.session?.currentId ?? null);
+      }
+      return;
+    }
+    // Move the cursor past the rows that left the way triage does (NAV-2).
     const before = rows.loadedRows().map((r) => r.id);
     const removed = new Set(targets.map((t) => t.id));
     const cursor = openId ?? rows.get(sel.index)?.id ?? null;
     const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
-    lastTriageAt.current = 0;
     setAllSel(null);
     ledger.record("snoozed", focusStore.active ? "focus" : openId ? "thread" : "list", targets.length > 1 ? "bulk" : currentVia(), targets.map((t) => t.id));
     noteUserRemoval();
-    void snoozeThreads(targets, at, label);
+    void remindThreads(targets, at, p.ifNoReply, opts);
     const after = new ProjectedRows(cache, triage.overlay, view);
     const idx = next.cursor ? after.indexOf(next.cursor) : -1;
     setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
@@ -1641,7 +1742,11 @@ export function Shell() {
   // Triage (ACT-1, ACT-3, ACT-4)
   useCommand("triage.archive", () => actOn((t, o) => a().archive(t, o)), listKeys);
   useCommand("triage.trash", () => actOn((t, o) => a().trash(t, o)), listKeys);
-  useCommand("triage.unread", () => actOn((t, o) => a().toggleUnread(t, o)), listKeys);
+  useCommand("triage.unread", () => {
+    // U on the previewed conversation: it stays unread (no mark-read when its time comes).
+    dwell.cancel();
+    return actOn((t, o) => a().toggleUnread(t, o));
+  }, listKeys);
   useCommand("triage.star", () => actOn((t, o) => a().toggleStar(t, o)), listKeys);
   useCommand("triage.spam", () => actOn((t, o) => a().spam(t, o)), listKeys);
   useCommand("triage.move", () => {
@@ -1654,7 +1759,8 @@ export function Shell() {
     return withTargets((t) => t.length && setPicker(t));
   }, listKeys);
   // Z also works on focus's end card: it goes back to the last decision.
-  useCommand("triage.undo", undo, keysOk);
+  // Z in Reminders (its own list keys) too: a time changed or a reminder removed there comes back.
+  useCommand("triage.undo", undo, keysOk || (!modal && snoozedView && !openId));
   // ACT-6 mute is one implementation (features/thread/mute.ts): optimistic marker, Z undo with
   // the archive, rollback on failure. These handlers only pick the rows.
   const unmute = (t: ThreadRow[]) => {
@@ -1923,6 +2029,147 @@ export function Shell() {
   // Settings (Smart by default), so a click on Newest never decides where tomorrow starts.
   const setFocusOrder = (o: FocusOrder) => focusStore.reorder(o);
 
+  // ── Reading pane: follow the cursor (paneFollow.ts), regions, mark-read dwell ──
+  // The cursor's conversation in the list region. Rows checked: the pane shows the selection
+  // card and keeps what it had. A server-only search row is never downloaded on a cursor move.
+  const cursorRow = rows.get(sel.index);
+  const listTarget = !pane || openId || checked.size ? undefined : snoozedView ? snzCursor : cursorRow && !cursorRow.server ? cursorRow.id : null;
+  const followSettling = search.active && !openId && sel.id === null;
+  useLayoutEffect(() => {
+    if (!pane) {
+      follower.reset();
+      setFollowId(null);
+      return;
+    }
+    if (openId) {
+      follower.set(openId);
+      return;
+    }
+    if (listTarget === undefined) return;
+    const repeat = moveRepeat.current;
+    moveRepeat.current = false;
+    follower.request(listTarget, followMode({ repeat, settling: followSettling && listTarget !== null }));
+  }, [pane, openId, listTarget, followSettling, follower]);
+  // A key that acts on the pane's conversation (reply, chips, message keys, ⇧S, ⌘F, ↵) first
+  // applies a switch still waiting (a held J just released, settling search results), so it
+  // never acts on a stale pane. Moving keys keep the wait.
+  useEffect(() => {
+    const MOVES = new Set(["nav.down", "nav.up", "select.extendDown", "select.extendUp"]);
+    const on = (e: KeyboardEvent) => {
+      if (!follower.pending || e.repeat) return;
+      const chord = chordFromEvent(e);
+      if (!chord || keymap.commandsFor(chord).some((id) => MOVES.has(id))) return;
+      flushSync(() => void follower.flush());
+    };
+    window.addEventListener("keydown", on, true);
+    return () => window.removeEventListener("keydown", on, true);
+  }, [follower]);
+  // Moving into the pane (↵ / O / Space, a click in the pane or its message, ↵ in Reminders, a
+  // notification) opens the conversation already on screen: ThreadView reports no new onShown,
+  // so it is marked read here, once. J / K inside the pane mark through onShown as in Single
+  // (rows skipped past with a held J are never marked). Leaving a conversation ends its showing.
+  const prevOpen = useRef(openId);
+  useEffect(() => {
+    const was = prevOpen.current;
+    prevOpen.current = openId;
+    if (!openId) markedOpen.current = null;
+    else if (pane && !was && markReadOnOpen) {
+      dwell.cancel();
+      markOpenRead(openId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, pane]);
+  // The dwell belongs to the conversation on screen in the list region, with nothing over it.
+  useEffect(() => {
+    if (!pane || openId || modal || !paneId || dwell.current !== paneId) dwell.cancel();
+  }, [pane, openId, modal, paneId, dwell]);
+  useEffect(() => () => dwell.cancel(), [dwell]);
+  // Bench (dev builds): the pane's switches (ui.pane_hold_j), and keydown → the region switch
+  // committed (ui.pane_focus_enter: ↵ only changes a class, the conversation is not remounted).
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __pgPaneSwitches?: () => number };
+    w.__pgPaneSwitches = () => follower.switches;
+    return () => {
+      delete w.__pgPaneSwitches;
+    };
+  }, [follower]);
+  const paneRegionKey = pane ? (openId ? "pane" : "list") : null;
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || paneRegionKey !== "pane") return;
+    const t0 = window.__pgLastKeyAt;
+    if (t0 === undefined) return;
+    const w = window as unknown as { __pgPaneFocus?: number[] };
+    const a = (w.__pgPaneFocus ??= []);
+    a.push(performance.now() - t0);
+    if (a.length > 500) a.shift();
+  }, [paneRegionKey]);
+
+  // Does the pane fit? A ResizeObserver on the main area (the sidebar is 236 or 78 px wide, so
+  // not a media query). The list column's width is written straight to a CSS variable: a window
+  // resize never re-renders the shell.
+  const paneWantRef = useRef(paneListWant);
+  paneWantRef.current = paneListWant;
+  const mainWidth = useRef(0);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const apply = () => {
+      const w = el.clientWidth;
+      mainWidth.current = w;
+      const lw = clampListWidth(paneWantRef.current, w);
+      el.style.setProperty("--pane-list-w", `${lw}px`);
+      syncDividerAria(el, lw);
+      setPaneFit((was) => paneFits(w, was));
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    mainRef.current?.style.setProperty("--pane-list-w", `${clampListWidth(paneListWant, mainWidth.current || 1e6)}px`);
+  }, [paneListWant, pane]);
+  const paneFitRef = useRef(paneFit);
+  paneFitRef.current = paneFit;
+
+  // ⌘⇧\, the palette and View › Reading Pane. The setting is the user's: a window too narrow
+  // still turns it on, and says when it shows.
+  useEffect(() => {
+    keymap.retitle("layout.toggleReadingPane", paneSetting ? "Turn reading pane off" : "Turn reading pane on");
+  }, [paneSetting]);
+  useCommand("layout.toggleReadingPane", () => {
+    const on = !readingPaneNow();
+    void toggleReadingPane().then((r) => {
+      if (!r.ok) showToast({ key: "pane", tone: "danger", text: "Couldn’t save the layout", detail: r.reason });
+    });
+    if (on && !paneFitRef.current) showToast({ key: "pane", text: "The reading pane shows when the window is wider", ttl: 3000 });
+    return true;
+  }, !modal && !focusOn);
+  /** A click in the pane makes it the keyboard's region; one in the list column, the list's. */
+  const paneRegion = (e: { target: EventTarget | null }) => {
+    if (!pane || openId || !paneId || checked.size) return;
+    const t = e.target as Element;
+    if (t.closest("a[href], input, textarea, select, [contenteditable=true], .composer")) return;
+    setOpenId(paneId);
+  };
+  const listRegion = () => {
+    if (pane && openId) setOpenId(null);
+  };
+  // A click inside a message body never reaches the pane (the frame is its own document): the
+  // frame's focus hand-back (MailFrame installFrameFocus) says so with pg:frame-picked instead.
+  const paneRef = useRef<HTMLElement>(null);
+  const paneRegionRef = useRef(paneRegion);
+  paneRegionRef.current = paneRegion;
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const on = (e: Event) => paneRegionRef.current({ target: e.target });
+    el.addEventListener("pg:frame-picked", on);
+    return () => el.removeEventListener("pg:frame-picked", on);
+  }, [pane]);
+
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
     return true;
@@ -1987,6 +2234,12 @@ export function Shell() {
     () => (openId ? (rows.get(sel.index)?.id === openId ? rows.get(sel.index) : rows.get(rows.indexOf(openId))) : undefined),
     [rows, openId, sel.index],
   );
+  const paneRow = useMemo(
+    () => (paneId ? (rows.get(sel.index)?.id === paneId ? rows.get(sel.index) : rows.get(rows.indexOf(paneId))) : undefined),
+    [rows, paneId, sel.index],
+  );
+  /** The list's title and counts are on screen (Single with nothing open, or the pane layout). */
+  const listShown = !openId || pane;
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -2021,10 +2274,16 @@ export function Shell() {
         mailboxes={sidebarMailboxes}
         onAddAccount={sidebarAddAccount}
         onOpenAccounts={sidebarOpenAccounts}
-        keysEnabled={!modal}
+        // ⌘B / ⌘\ do nothing in focus mode: the sidebar is hidden there.
+        keysEnabled={!modal && !focusOn}
         thinkLater={sidebarThinkLater}
       />
-      <main className="main">
+      <main
+        ref={mainRef}
+        className={`main${pane ? " main--pane" : ""}`}
+        data-pane-region={pane ? (openId ? "pane" : "list") : undefined}
+        style={pane ? { ["--row-h" as string]: `${ROW_H_PANE}px` } : undefined}
+      >
         {focus && (
           <FocusBar
             s={focus}
@@ -2033,17 +2292,19 @@ export function Shell() {
             onOrder={setFocusOrder}
           />
         )}
-        <div className="main-bar" data-tauri-drag-region hidden={focusOn}>
-          {!openId && search.active && (
+        <div className="main-listcol" onPointerDown={pane ? listRegion : undefined}>
+        <div className={`main-bar${listShown && search.active ? " main-bar--search" : ""}`} data-tauri-drag-region hidden={focusOn}>
+          {listShown && search.active && (
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
           )}
-          {!openId && search.active && checked.size > 0 && (
+          {/* Beside the reading pane the selection card says it (the bar is the search field's). */}
+          {listShown && search.active && checked.size > 0 && !pane && (
             <span className="main-sub main-selected" data-tip="Actions apply to the selection. Esc clears it.">
               {plural(selectedCount, "conversation")} selected
               <kbd>Esc</kbd>
             </span>
           )}
-          {!openId && !search.active && (
+          {listShown && !search.active && (
             <div className="main-title" data-tauri-drag-region>
               <h1 data-tauri-drag-region>{title}</h1>
               {vAccount && (
@@ -2059,12 +2320,19 @@ export function Shell() {
                 </span>
               ) : (
                 !panel &&
-                rows.total !== null &&
-                rows.total > 0 && (
-                  <span className="main-sub" data-tauri-drag-region>
-                    {plural(rows.total, "conversation")}
-                  </span>
-                )
+                (snoozedView
+                  ? // Reminders lists both kinds (the role view holds only the ones that left the inbox).
+                    remindStore.list().length > 0 && (
+                      <span className="main-sub" data-tauri-drag-region>
+                        {plural(remindStore.list().length, "reminder")}
+                      </span>
+                    )
+                  : rows.total !== null &&
+                    rows.total > 0 && (
+                      <span className="main-sub" data-tauri-drag-region>
+                        {plural(rows.total, "conversation")}
+                      </span>
+                    ))
               )}
               {!panel && checked.size === 0 && (isInboxView(baseView) || baseView.kind === "split") && <InboxChip view={baseView} version={version} />}
             </div>
@@ -2086,7 +2354,7 @@ export function Shell() {
           </button>
         </div>
 
-        <div className="main-body" hidden={!!openId || focusOn}>
+        <div className="main-body" hidden={(!!openId && !pane) || focusOn}>
           {panel === "scheduled" ? (
             <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenScheduled} />
           ) : snoozedView ? (
@@ -2100,6 +2368,7 @@ export function Shell() {
               onOrder={(ids) => {
                 snoozedOrder.current = ids;
               }}
+              onCursor={setSnzCursor}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -2117,9 +2386,11 @@ export function Shell() {
               onAction={rowAction}
               version={version}
               viewKey={vkey}
-              active={!openId}
+              active={!openId || pane}
               selectedIndex={sel.index}
-              onOpen={openAt}
+              onOpen={pane ? previewAt : openAt}
+              onOpenFocus={pane ? openAt : undefined}
+              rowHeight={pane ? ROW_H_PANE : ROW_H}
               accounts={accounts}
               mine={myEmails}
               now={now}
@@ -2151,8 +2422,43 @@ export function Shell() {
           </div>
           )}
         </div>
+        </div>
 
-        {openId && (
+        {pane && (
+          <section
+            ref={paneRef}
+            className="pane"
+            aria-label="Reading pane"
+            data-pane-id={paneId ?? ""}
+            onPointerDown={paneRegion}
+          >
+            {checked.size > 0 && !openId ? (
+              <PaneSelection count={selectedCount} all={!!allSel} title={title} />
+            ) : !openId && cursorRow?.server && !snoozedView ? (
+              <PaneServerRow row={cursorRow} mine={myEmails} />
+            ) : paneId ? (
+              <ThreadView
+                threadId={paneId}
+                backLabel={search.active ? "Search" : title}
+                neighbours={neighbours}
+                accounts={accounts}
+                mine={myEmails}
+                now={now}
+                onBack={() => setOpenId(null)}
+                rowStarred={paneRow?.starred}
+                rowUnread={paneRow?.unread}
+                onShown={onThreadShown}
+                keyScope={modal ? "none" : openId ? "full" : "preview"}
+                onReplyTarget={onReplyTarget}
+              />
+            ) : (
+              <PaneEmpty loading={!snoozedView && rows.total === null} />
+            )}
+          </section>
+        )}
+        {pane && <PaneDivider mainRef={mainRef} width={paneListWant} />}
+
+        {openId && !pane && (
           <ThreadView
             threadId={openId}
             backLabel={focusOn ? "Leave focus" : search.active ? "Search" : title}
@@ -2164,7 +2470,7 @@ export function Shell() {
             rowStarred={openRow?.starred}
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
-            keysActive={!modal}
+            keyScope={modal ? "none" : "full"}
             onReplyTarget={onReplyTarget}
           />
         )}
@@ -2194,37 +2500,42 @@ export function Shell() {
       <ChordHint sidebar={!focusOn} alsoShow={railMore} />
       {delightPop === "week" && <WeekPopover />}
       {delightPop === "how" && <HowWeCount />}
-      {remindPick && (
-        <WhenPicker
-          title="Remind me"
-          verb="Remind"
-          headerNote={modeText(remindPick.ifNoReply)}
-          current={remindStore.get(remindPick.row.id)?.due ?? null}
-          presetInputs={REMIND_PRESETS}
-          validate={remindValidator()}
-          onKey={(e) => {
-            const c = chordFromEvent(e.nativeEvent);
-            if (c && keymap.keysFor("composer.remind").includes(c)) {
-              setRemindMode(!remindPick.ifNoReply);
-              return true;
-            }
-            return false;
-          }}
-          options={[
-            { id: "ifNoReply", label: "If no reply", tip: "Only if nobody replies first — switch:", cmd: "composer.remind", pressed: remindPick.ifNoReply, onSelect: () => setRemindMode(true) },
-            { id: "regardless", label: "Regardless", tip: "At that time, replies or not — switch:", cmd: "composer.remind", pressed: !remindPick.ifNoReply, onSelect: () => setRemindMode(false) },
-            ...(remindStore.get(remindPick.row.id)
-              ? [{ id: "remove", label: "Remove reminder", onSelect: () => { const id = remindPick.row.id; setRemindPick(null); void cancelThreadReminders([id]); } }]
-              : []),
-          ]}
-          onPick={(at) => {
-            const p = remindPick;
-            setRemindPick(null);
-            void setThreadReminder(p.row, at, p.ifNoReply);
-          }}
-          onClose={() => setRemindPick(null)}
-        />
-      )}
+      {remindPick &&
+        (() => {
+          const one = remindEditing();
+          const n = pickAll.current ? Math.max(0, pickAll.current.total - pickAll.current.excluded.size) : remindPick.rows.length;
+          return (
+            <WhenPicker
+              title={remindTitle(n, !!one)}
+              titleTip={REMIND_TITLE_TIP}
+              verb="Remind"
+              mode={{ ifNoReply: remindPick.ifNoReply, set: setRemindMode }}
+              current={one?.due ?? null}
+              validate={remindValidator()}
+              onRemove={
+                one
+                  ? () => {
+                      setRemindPick(null);
+                      void removeReminders([one.threadId]);
+                    }
+                  : undefined
+              }
+              onKeep={
+                one
+                  ? () => {
+                      setRemindPick(null);
+                      void editReminder(one, new Date(one.due * 1000), remindPick.ifNoReply);
+                    }
+                  : undefined
+              }
+              onPick={applyRemind}
+              onClose={() => {
+                pickAll.current = null;
+                setRemindPick(null);
+              }}
+            />
+          );
+        })()}
       {thinkPick && (
         <WhenPicker
           title={thinkPick.length === 1 ? "Think later until" : `Think later: ${thinkPick.length.toLocaleString()} conversations until`}
@@ -2238,20 +2549,6 @@ export function Shell() {
           }
           onPick={(at, label) => applyThinkPick(at, label)}
           onClose={() => setThinkPick(null)}
-        />
-      )}
-      {snoozePick && (
-        <WhenPicker
-          title={(() => {
-            const n = pickAll.current ? Math.max(0, pickAll.current.total - pickAll.current.excluded.size) : snoozePick.length;
-            return n === 1 ? "Snooze until" : `Snooze ${n.toLocaleString()} conversations until`;
-          })()}
-          verb="Snooze"
-          onPick={applySnooze}
-          onClose={() => {
-            pickAll.current = null;
-            setSnoozePick(null);
-          }}
         />
       )}
       {splitEditor !== false && (
@@ -2417,7 +2714,7 @@ const EMPTY: Partial<Record<Role, [string, string]>> = {
   all: ["No mail yet.", ""],
   trash: ["Trash is empty.", ""],
   spam: ["No spam.", "The filters are doing their job."],
-  snoozed: ["Nothing snoozed.", ""],
+  snoozed: ["No reminders.", ""],
 };
 
 function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {

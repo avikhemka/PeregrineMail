@@ -38,7 +38,7 @@
     ]
   },
   "recorded": {
-    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7830\", \"intent\": \"approve\", \"p\": 0.7, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7830\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "chips": "{\"heads\": [{\"label\": \"Approve PO-7830\", \"intent\": \"approve\", \"p\": 0.7, \"mode\": \"reply\", \"needs_kind\": \"none\"}, {\"label\": \"Hold PO-7830\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"needs_kind\": \"none\"}], \"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"plans\": [{\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
     "draft": "<email>Arun ji,\n\nPO-7830 is approved [t1], with the cap at 4.5 lakh as before [m1].\n\nRegards</email>",
     "judge": "{\"ok\": true, \"issues\": []}"
   },

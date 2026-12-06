@@ -106,6 +106,7 @@ mod tests {
                 until: n + 60,
                 original_folder_ids: vec![],
                 original_label_ids: vec![],
+                if_no_reply: true,
             },
             n,
         )

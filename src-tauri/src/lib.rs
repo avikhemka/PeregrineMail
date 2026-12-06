@@ -220,6 +220,7 @@ pub fn run() {
                 paths::engine_config_dir().join("files"),
             );
             reading.listen(app.handle());
+            reading.sweep_cache();
             let trust = reading.clone();
             app.manage(reading);
             let wf_wake = workflow.clone();
@@ -316,6 +317,8 @@ pub fn run() {
             compose::commands::draft_attach_bytes,
             compose::commands::attach_pick_files,
             compose::commands::draft_detach,
+            compose::commands::draft_refresh_files,
+            compose::commands::draft_add_thread_files,
             compose::commands::draft_send,
             compose::commands::draft_discard,
             compose::commands::send_undo,
@@ -323,6 +326,11 @@ pub fn run() {
             compose::commands::outbox_retry,
             compose::commands::outbox_send_now,
             compose::commands::outbox_reschedule,
+            snooze::commands::remind_set,
+            snooze::commands::remind_edit,
+            snooze::commands::remind_cancel,
+            snooze::commands::remind_restore,
+            snooze::commands::reminders_list,
             snooze::commands::snooze_set,
             snooze::commands::snooze_cancel,
             snooze::commands::snoozes_list,
@@ -389,7 +397,10 @@ pub fn run() {
             reading::commands::file_ensure,
             reading::commands::file_open,
             reading::commands::file_save,
-            reading::commands::file_quicklook,
+            reading::commands::file_save_to,
+            reading::commands::file_reveal,
+            reading::commands::file_preview,
+            reading::commands::file_preview_close,
             reading::commands::file_data_url,
             reading::commands::unsubscribe_info,
             reading::commands::unsubscribe_one_click,

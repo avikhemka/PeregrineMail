@@ -165,7 +165,7 @@ const KIND_RULES: &[(&str, &[&str])] = &[
 ];
 
 /// Request patterns aimed at the reader (heuristic prior).
-const ASK_MARKERS: &[&str] = &[
+pub(crate) const ASK_MARKERS: &[&str] = &[
     "please",
     "could you",
     "can you",

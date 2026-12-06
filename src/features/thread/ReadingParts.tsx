@@ -3,8 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { FileRef, MessageView, Unsubscribe } from "../../lib/api";
 import { formatBytes } from "../../lib/time";
-import { IconFile, IconShield } from "../../app/icons";
-import { describeUnsubscribe, readingApi, type FileProgressEvent } from "./readingApi";
+import { IconShield } from "../../app/icons";
+import { isImeKey } from "../../lib/keys";
+import { fileTip, kindLabel, middleTruncate } from "../../lib/fileKind";
+import { describeUnsubscribe } from "./readingApi";
+import { useFileStates } from "./fileStore";
+import { FileIcon } from "./FileIcon";
 
 type P = { size?: number };
 const svg = (size: number, children: React.ReactNode) => (
@@ -200,6 +204,7 @@ export function ConfirmDialog({
   busyLabel,
   onConfirm,
   onClose,
+  safeDefault = false,
 }: {
   title: string;
   detail: string;
@@ -207,10 +212,14 @@ export function ConfirmDialog({
   busyLabel: string;
   onConfirm: () => Promise<void>;
   onClose: () => void;
+  /** Cancel is the default (Enter and Esc cancel; only a click confirms): opening a program. */
+  safeDefault?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const cancelBtn = useRef<HTMLButtonElement>(null);
+  const safe = useRef(safeDefault);
   const go = () => {
     if (busy) return;
     setBusy(true);
@@ -223,13 +232,17 @@ export function ConfirmDialog({
   const goRef = useRef(go);
   goRef.current = go;
   useEffect(() => {
-    btn.current?.focus();
+    (safe.current ? cancelBtn : btn).current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Tab") return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape") onClose();
-      else if (e.key === "Enter") goRef.current();
+      else if (e.key === "Enter" && !e.repeat) {
+        // With Cancel as the default, Enter presses the focused button (Tab reaches the other).
+        if (safe.current && document.activeElement !== btn.current) onClose();
+        else goRef.current();
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -241,11 +254,11 @@ export function ConfirmDialog({
         <p className="confirm-detail">{detail}</p>
         {error && <p className="confirm-error" role="alert">{error}</p>}
         <div className="confirm-actions">
-          <button className="btn" onClick={onClose} disabled={busy}>
+          <button ref={cancelBtn} className={safeDefault ? "btn btn--primary" : "btn"} onClick={onClose} disabled={busy}>
             Cancel <kbd>Esc</kbd>
           </button>
-          <button ref={btn} className="btn btn--primary" onClick={go} disabled={busy}>
-            {busy ? busyLabel : error ? "Try again" : confirm} <kbd>↵</kbd>
+          <button ref={btn} className={safeDefault ? "btn" : "btn btn--primary"} onClick={go} disabled={busy}>
+            {busy ? busyLabel : error ? "Try again" : confirm} {!safeDefault && <kbd>↵</kbd>}
           </button>
         </div>
       </div>
@@ -253,89 +266,106 @@ export function ConfirmDialog({
   );
 }
 
-// ── READ-4 ────────────────────────────────────────────────────────────
+// ── READ-4: attachments (docs/attachments.md §3.3) ───────────────────
 
-type FileState = { phase: "idle" } | { phase: "downloading"; what: "open" | "save" | "look" } | { phase: "error"; error: string } | { phase: "saved"; path: string };
+export { listedFiles } from "./attachmentCursor";
 
-const fileListeners = new Set<(e: FileProgressEvent) => void>();
-let fileSub: Promise<() => void> | null = null;
-function onFileProgress(fn: (e: FileProgressEvent) => void): () => void {
-  if (!fileSub) fileSub = readingApi.onFileProgress((e) => fileListeners.forEach((l) => l(e)));
-  fileListeners.add(fn);
-  return () => fileListeners.delete(fn);
-}
-
-/** Attachments that are not inline images shown in the body. */
-export function listedFiles(m: MessageView): FileRef[] {
-  return m.files.filter((f) => !(f.contentId && m.bodyHtml?.includes(`data-pg-cid="${f.contentId}"`)));
-}
-
-export function Attachments({ files, onToast }: { files: FileRef[]; onToast: (text: string, detail?: string, danger?: boolean) => void }) {
-  const [state, setState] = useState<Record<string, FileState>>({});
-  const set = (id: string, s: FileState) => setState((prev) => ({ ...prev, [id]: s }));
-  useEffect(
-    () =>
-      onFileProgress((e) => {
-        if (!files.some((f) => f.id === e.fileId)) return;
-        if (e.phase === "error") set(e.fileId, { phase: "error", error: e.error ?? "Download failed" });
-      }),
-    [files],
-  );
-  const act = (f: FileRef, what: "open" | "save" | "look") => {
-    const cur = state[f.id];
-    if (cur?.phase === "downloading") return;
-    const slow = setTimeout(() => set(f.id, { phase: "downloading", what }), 120);
-    const p =
-      what === "open"
-        ? readingApi.fileOpen(f.id).then(() => set(f.id, { phase: "idle" }))
-        : what === "look"
-          ? readingApi.fileQuicklook(f.id).then(() => set(f.id, { phase: "idle" }))
-          : readingApi.fileSave(f.id).then((path) => {
-              if (path) {
-                set(f.id, { phase: "saved", path });
-                onToast(`Saved ${f.filename}`, path);
-              } else set(f.id, { phase: "idle" });
-            });
-    p.catch((e) => {
-      set(f.id, { phase: "error", error: errText(e) });
-      onToast(`Couldn’t ${what === "save" ? "save" : "open"} ${f.filename}`, errText(e), true);
-    }).finally(() => clearTimeout(slow));
-  };
+/**
+ * A message's attachment strip. Chip: type icon, name (middle-truncated, the end and extension
+ * always kept), size. Click or Enter opens; Space previews (the conversation's Quick Look command
+ * reads the focused chip); hover or focus shows Quick Look and Save. `target` is the chip Space
+ * previews right now: the only one with a Space keycap. State comes from the shared fileStore,
+ * so "Downloading…" shows whoever started the download.
+ */
+export function Attachments({
+  files,
+  target,
+  onPreview,
+  onOpen,
+  onSave,
+  onSaveAs,
+  onSaveAll,
+}: {
+  files: FileRef[];
+  /** File id of the chip that carries the Space keycap. */
+  target?: string | null;
+  onPreview: (f: FileRef) => void;
+  onOpen: (f: FileRef) => void;
+  onSave: (f: FileRef) => void;
+  onSaveAs: (f: FileRef) => void;
+  onSaveAll: (files: FileRef[]) => void;
+}) {
+  const stateOf = useFileStates();
+  const total = files.reduce((n, f) => n + (f.size || 0), 0);
   return (
-    <ul className="files" aria-label="Attachments">
-      {files.map((f) => {
-        const s = state[f.id] ?? { phase: "idle" };
-        const busy = s.phase === "downloading";
-        return (
-          <li key={f.id} className={`file${busy ? " file--busy" : ""}${s.phase === "error" ? " file--error" : ""}`}>
-            <button
-              className="file-main"
-              data-file-id={f.id}
-              data-keys-space=""
-              onClick={() => act(f, "open")}
-              aria-busy={busy}
-              data-tip={
-                s.phase === "error"
-                  ? `${s.error} — click to try again`
-                  : `${f.filename} · ${f.contentType} — click to open; Quick Look:`
-              }
-              data-cmd={s.phase === "error" ? undefined : "attachment.quicklook"}
-            >
-              {busy ? <span className="file-spinner" aria-label="Downloading" /> : <IconFile size={15} />}
-              <span className="file-name">{f.filename}</span>
-              <span className="file-size">{busy ? (s.what === "save" ? "Saving…" : "Downloading…") : s.phase === "error" ? "Retry" : formatBytes(f.size)}</span>
-            </button>
-            <span className="file-actions">
-              <button className="file-act" onClick={() => act(f, "look")} disabled={busy} data-tip="Quick Look" data-cmd="attachment.quicklook" aria-label={`Quick Look ${f.filename}`}>
-                <IconEye size={14} />
+    <div className="files-wrap">
+      <ul className="files" aria-label="Attachments">
+        {files.map((f) => {
+          const s = stateOf(f.id);
+          const busy = s.phase === "downloading";
+          const isTarget = target === f.id;
+          const size = formatBytes(f.size);
+          const tip = s.phase === "error" ? `${s.error} — press Space to try again` : fileTip(f.filename, f.contentType, size);
+          return (
+            <li key={f.id} className={`file${busy ? " file--busy" : ""}${s.phase === "error" ? " file--error" : ""}${s.phase === "saved" ? " file--saved" : ""}${isTarget ? " file--target" : ""}`}>
+              <button
+                className="file-main"
+                data-file-id={f.id}
+                data-keys-space=""
+                onClick={() => onOpen(f)}
+                onKeyDown={(e) => {
+                  // Enter on a chip opens it (with no chip focused Enter stays Reply all).
+                  if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeKey(e.nativeEvent)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.nativeEvent.repeat) onOpen(f);
+                  }
+                }}
+                aria-busy={busy}
+                aria-label={`${f.filename}, ${kindLabel(f.filename, f.contentType)}, ${size}`}
+                data-tip={tip}
+                data-cmd={isTarget && s.phase !== "error" ? "attachment.quicklook" : undefined}
+              >
+                {busy ? <span className="file-spinner" aria-label="Downloading" /> : s.phase === "saved" ? <IconCheck size={15} /> : <FileIcon name={f.filename} contentType={f.contentType} />}
+                <span className="file-name">{middleTruncate(f.filename)}</span>
+                <span className="file-size">{busy ? (s.what === "save" ? "Saving…" : "Downloading…") : s.phase === "error" ? "Retry" : size}</span>
+                {isTarget && <kbd className="file-key" aria-hidden="true">Space</kbd>}
               </button>
-              <button className="file-act" onClick={() => act(f, "save")} disabled={busy} data-tip="Save to…" aria-label={`Save ${f.filename}`}>
-                <IconDownload size={14} />
-              </button>
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+              <span className="file-actions">
+                <button className="file-act" tabIndex={-1} onClick={() => onPreview(f)} disabled={busy} data-tip="Quick Look" data-cmd="attachment.quicklook" aria-label={`Quick Look ${f.filename}`}>
+                  <IconEye size={14} />
+                </button>
+                <button
+                  className="file-act"
+                  tabIndex={-1}
+                  onClick={(e) => (e.altKey ? onSaveAs(f) : onSave(f))}
+                  disabled={busy}
+                  data-tip={"Save to your save folder\n⌥-click to choose where"}
+                  data-cmd="attachment.save"
+                  aria-label={`Save ${f.filename}`}
+                >
+                  <IconDownload size={14} />
+                </button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {files.length > 1 && (
+        <div className="files-foot">
+          <span>
+            {files.length} attachments · {formatBytes(total)}
+          </span>
+          <button className="link-btn" onClick={() => onSaveAll(files)} data-tip="Save every attachment of this message">
+            Save all
+          </button>
+        </div>
+      )}
+    </div>
   );
+}
+
+/** Small check for "saved". */
+function IconCheck({ size = 14 }: P) {
+  return svg(size, <path d="m3.5 8.5 3 3 6-7" />);
 }

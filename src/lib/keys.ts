@@ -185,6 +185,21 @@ export class Keymap {
   }
   private pressAt: number | null = null;
 
+  /** While a handler runs from a key: true when that key event is an auto-repeat of a held key
+   *  (the reading pane waits for a held J to stop before it switches). False outside a key. */
+  get currentRepeat(): boolean {
+    return this.dispatching !== null && this.pressRepeat;
+  }
+  private pressRepeat = false;
+
+  /** Change a command's title (one whose wording follows a setting: "Turn reading pane on/off"). */
+  retitle(id: string, title: string): void {
+    const d = this.defs.get(id);
+    if (!d || d.title === title) return;
+    this.defs.set(id, { ...d, title });
+    this.changed();
+  }
+
   /** Listen for changes to bindings, handlers or availability; returns an unsubscribe. */
   onChange(fn: () => void): () => void {
     this.changeListeners.add(fn);
@@ -332,10 +347,12 @@ export class Keymap {
   handle(e: KeyLike, now: number = Date.now()): boolean {
     const ts = e.timeStamp;
     this.pressAt = typeof ts === "number" && ts > 0 ? Math.min(ts, performance.now()) : performance.now();
+    this.pressRepeat = !!e.repeat;
     try {
       return this.handleKey(e, now);
     } finally {
       this.pressAt = null;
+      this.pressRepeat = false;
     }
   }
 
@@ -383,7 +400,9 @@ export class Keymap {
 export const M1_COMMANDS: CommandDef[] = [
   { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate", repeat: true },
   { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate", repeat: true },
-  { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
+  // O: Gmail's open key. In a conversation thread.open declines, so O falls through to
+  // thread.toggleMessage (defined later, so tried after this one: bindings keep define order).
+  { id: "thread.open", title: "Open conversation", keys: ["enter", "space", "o"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },
@@ -417,28 +436,34 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
   { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
+  // docs/attachments.md §3.6: attach a file, then the chips (← / → move, Space previews,
+  // ⌫ removes, Esc back to the body).
+  { id: "composer.attach", title: "Attach a file…", keys: ["mod+shift+a"], group: "Compose" },
+  { id: "composer.attachments", title: "Go to attachments (in the composer)", keys: ["mod+alt+a"], group: "Compose" },
 ];
 
 /** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
+  { id: "ai.useRecommended", title: "Use recommended AI models", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
   { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
   { id: "ai.ask", title: "Ask your inbox…", keys: ["shift+a"], group: "AI" },
   { id: "ai.translate", title: "Translate conversation", keys: ["shift+t"], group: "AI" },
 ];
 
-/** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */
+/** M4: Remind me (SNZ-1..6, docs/remind-me.md; ids keep "snooze"), send later (SND-2/3), splits (SPL-1/4). */
 export const M4_COMMANDS: CommandDef[] = [
-  { id: "snooze.open", title: "Snooze…", keys: ["h"], group: "Triage" },
-  { id: "snooze.cancel", title: "Unsnooze (in Snoozed)", keys: ["backspace"], group: "Triage" },
-  { id: "go.snoozed", title: "Go to Reminders (snoozed and reminders)", keys: ["g h"], group: "Go to" },
+  { id: "snooze.open", title: "Remind me…", keys: ["h"], group: "Triage" },
+  { id: "snooze.cancel", title: "Remove reminder (in Reminders)", keys: ["backspace"], group: "Triage" },
+  { id: "go.snoozed", title: "Go to Reminders", keys: ["g h"], group: "Go to" },
   { id: "go.scheduled", title: "Go to Scheduled", keys: ["g o"], group: "Go to" },
   { id: "scheduled.cancel", title: "Cancel scheduled send (in Scheduled)", keys: ["backspace"], group: "Compose" },
   { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
-  { id: "composer.remind", title: "Remind me… (again: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
-  { id: "remind.open", title: "Remind me…", group: "Triage" },
+  { id: "composer.remind", title: "Remind me… (again or Tab: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
+  // Before 0.2.18 the palette's own "Remind me…"; now a hidden alias of snooze.open (user keymaps).
+  { id: "remind.open", title: "Remind me… (alias of H)", group: "Triage" },
   { id: "settings.reminders", title: "Settings: Reminders", group: "Settings" },
   { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
   { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },
@@ -473,9 +498,12 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 
-/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */
+/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`); ⌘B first,
+ *  so tooltips, the menu title and the sheet show it (⌘\\ stays as an alias). The reading pane
+ *  (`layout.readingPane`, docs/reading-pane.md): its palette title follows the setting. */
 export const LAYOUT_COMMANDS: CommandDef[] = [
-  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
+  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+b", "mod+backslash"], group: "General" },
+  { id: "layout.toggleReadingPane", title: "Turn reading pane on", keys: ["mod+shift+backslash"], group: "General" },
 ];
 
 /** Answer chips (docs/answer-chips.md §4.1): pick a suggested reply under the summary, write

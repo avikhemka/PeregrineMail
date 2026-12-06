@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remind-edit"
+description = "Enables the remind_edit command without any pre-configured scope."
+commands.allow = ["remind_edit"]
+
+[[permission]]
+identifier = "deny-remind-edit"
+description = "Denies the remind_edit command without any pre-configured scope."
+commands.deny = ["remind_edit"]

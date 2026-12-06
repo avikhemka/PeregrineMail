@@ -99,6 +99,7 @@ fn seed_app_db(db: &AppDb, acct: &str, staged: &Path) -> String {
             until: now + 3_600,
             original_folder_ids: vec![],
             original_label_ids: vec![],
+            if_no_reply: true,
         },
         now,
     )
@@ -314,6 +315,12 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
     // A derived cache that mixes every account's data.
     let cache_files = [support.join("splits-features.json")];
     std::fs::write(&cache_files[0], b"{}").unwrap();
+    // A preview copy of the removed account's file, and one of the kept account's.
+    let att_cache = support.join("AttachmentCache");
+    let gone_id = gone_file.parent().unwrap().file_name().unwrap().to_string_lossy().to_lowercase();
+    let kept_id = kept_file.parent().unwrap().file_name().unwrap().to_string_lossy().to_lowercase();
+    touch(&att_cache.join(&gone_id).join("report.pdf"));
+    touch(&att_cache.join(&kept_id).join("kept.pdf"));
 
     let owners: [&dyn AccountDataOwner; 2] = [workflow.as_ref(), settings.as_ref()];
     let removal = Removal {
@@ -325,6 +332,7 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
         files_root: &files_root,
         engine_dir: &engine_dir,
         cache_files: &cache_files,
+        attachment_cache: Some(&att_cache),
     };
     // A removal already running for the account refuses a second one (and leaves it alone).
     assert!(sup.begin_removal(&gone.id));
@@ -374,6 +382,8 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
     assert!(!gone_file.exists() && !gone_staged.exists());
     assert!(!gone_odd.exists() && !gone_file.parent().unwrap().exists());
     assert!(!cache_files[0].exists(), "derived cache deleted");
+    assert!(!att_cache.join(&gone_id).exists(), "its preview copies deleted");
+    assert!(att_cache.join(&kept_id).exists(), "the other account's copies kept");
     assert!(kept_file.exists() && kept_staged.exists());
     assert!(
         engine_dir
@@ -497,6 +507,7 @@ async fn failed_reset_keeps_everything() {
         files_root: &files_root,
         engine_dir: &engine_dir,
         cache_files: &cache_files,
+        attachment_cache: None,
     };
     // The account was syncing: after the failed removal it syncs again.
     let marker = engine_dir.join("sync-started");
@@ -608,6 +619,7 @@ async fn unreadable_file_list_stops_before_the_reset() {
         files_root: &files_root,
         engine_dir: &engine_dir,
         cache_files: &[],
+        attachment_cache: None,
     };
     let e = removal.run(&a.id, &json!({"id": a.id})).await.unwrap_err();
     assert_eq!(e.code, "mail-db", "{}", e.message);

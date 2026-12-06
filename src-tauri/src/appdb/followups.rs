@@ -101,6 +101,60 @@ fn get_in(c: &Connection, id: &str) -> Result<FollowUp> {
         .ok_or_else(|| AppDbError::NotFound { kind: "follow-up", id: id.into() })
 }
 
+/// Cancel the thread's active follow-up (returned) and insert `n`, in `tx`.
+pub(crate) fn follow_up_start_tx(tx: &Connection, n: &NewFollowUp, now: i64) -> Result<(FollowUp, Option<FollowUp>)> {
+    let prev = query(tx, "account_id=?1 AND thread_id=?2 AND state='active'", [n.account_id, n.thread_id])?.pop();
+    tx.execute(
+        "UPDATE follow_ups SET state='cancelled', updated_at=?3 \
+         WHERE account_id=?1 AND thread_id=?2 AND state='active'",
+        params![n.account_id, n.thread_id, now],
+    )?;
+    let id = new_id();
+    tx.execute(
+        "INSERT INTO follow_ups (id, account_id, thread_id, due, cancel_on_reply, \
+         sent_message_id, state, created_at, updated_at, sent_hmid, sent_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7,?8,?9)",
+        params![id, n.account_id, n.thread_id, n.due, n.cancel_on_reply, n.sent_message_id, now, n.sent_hmid, n.sent_at],
+    )?;
+    Ok((get_in(tx, &id)?, prev))
+}
+
+/// Cancel every active follow-up of the thread in `tx`; returns them as they were.
+pub(crate) fn follow_up_cancel_thread_tx(tx: &Connection, account_id: &str, thread_id: &str, now: i64) -> Result<Vec<FollowUp>> {
+    let prev = query(tx, "account_id=?1 AND thread_id=?2 AND state='active'", [account_id, thread_id])?;
+    if !prev.is_empty() {
+        tx.execute(
+            "UPDATE follow_ups SET state='cancelled', updated_at=?3 WHERE account_id=?1 AND thread_id=?2 AND state='active'",
+            params![account_id, thread_id, now],
+        )?;
+    }
+    Ok(prev)
+}
+
+/// New due time and mode for an active follow-up, in `tx` (a held one is due again).
+pub(crate) fn follow_up_update_tx(tx: &Connection, id: &str, due: i64, cancel_on_reply: bool, now: i64) -> Result<FollowUp> {
+    let n = tx.execute(
+        "UPDATE follow_ups SET due=?2, cancel_on_reply=?3, hold_until=NULL, updated_at=?4 WHERE id=?1 AND state='active'",
+        params![id, due, cancel_on_reply, now],
+    )?;
+    if n == 0 {
+        return Err(AppDbError::NotFound { kind: "follow-up", id: id.into() });
+    }
+    get_in(tx, id)
+}
+
+/// Z: a follow-up cancelled by a replacement is active again (if no other one is).
+pub(crate) fn follow_up_reactivate_tx(tx: &Connection, id: &str, now: i64) -> Result<Option<FollowUp>> {
+    let Some(f) = get_in(tx, id).ok() else { return Ok(None) };
+    if f.state != FollowUpState::Cancelled
+        || !query(tx, "account_id=?1 AND thread_id=?2 AND state='active'", [f.account_id.as_str(), f.thread_id.as_str()])?.is_empty()
+    {
+        return Ok(None);
+    }
+    tx.execute("UPDATE follow_ups SET state='active', updated_at=?2 WHERE id=?1", params![id, now])?;
+    Ok(Some(get_in(tx, id)?))
+}
+
 impl AppDb {
     /// Set (or replace) the active follow-up for a thread.
     pub fn follow_up_set(
@@ -134,19 +188,7 @@ impl AppDb {
             if let Some(oid) = outbox_id {
                 tx.execute("UPDATE outbox SET remind_started=1 WHERE id=?1", [oid])?;
             }
-            tx.execute(
-                "UPDATE follow_ups SET state='cancelled', updated_at=?3 \
-                 WHERE account_id=?1 AND thread_id=?2 AND state='active'",
-                params![n.account_id, n.thread_id, now],
-            )?;
-            let id = new_id();
-            tx.execute(
-                "INSERT INTO follow_ups (id, account_id, thread_id, due, cancel_on_reply, \
-                 sent_message_id, state, created_at, updated_at, sent_hmid, sent_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7,?8,?9)",
-                params![id, n.account_id, n.thread_id, n.due, n.cancel_on_reply, n.sent_message_id, now, n.sent_hmid, n.sent_at],
-            )?;
-            get_in(tx, &id)
+            follow_up_start_tx(tx, &n, now).map(|(f, _)| f)
         })
     }
 

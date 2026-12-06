@@ -28,7 +28,7 @@
   },
   "memory": {},
   "recorded": {
-    "chips": "{\"language\": \"Nepali\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7795\", \"intent\": \"approve\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7795\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "chips": "{\"heads\": [{\"label\": \"Approve PO-7795\", \"intent\": \"approve\", \"p\": 0.6, \"mode\": \"reply\", \"needs_kind\": \"none\"}, {\"label\": \"Hold PO-7795\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"needs_kind\": \"none\"}], \"language\": \"Nepali\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"plans\": [{\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
     "draft": "<email>अरुण जी,\n\nPO-7795 स्वीकृत छ [t1]। सामान आएपछि जानकारी दिनुहोला।\n\nमीरा</email>",
     "judge": "{\"ok\": true, \"issues\": []}"
   },

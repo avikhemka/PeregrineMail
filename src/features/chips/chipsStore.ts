@@ -7,7 +7,7 @@
 // (useSyncExternalStore), like the rest of the app's front state; nothing here sends anything.
 
 import { useSyncExternalStore } from "react";
-import { api, type AiChip, type AiChipNeed, type AiChipSet, type AiChipsEvent, type AiErrorEvent } from "../../lib/api";
+import { api, type AiChip, type AiChipHeadEvent, type AiChipNeed, type AiChipSet, type AiChipsEvent, type AiErrorEvent } from "../../lib/api";
 import { describeAiError, type AiErrorView } from "../ai/errors";
 
 /** §3.2: the row's state. */
@@ -36,9 +36,12 @@ export interface ChipEntry {
   count: number | null;
   /** A reply from here is scheduled (Send later): its time, shown instead of "You replied". */
   scheduled: string | null;
+  /** The chips call whose heads are painted while its reply streams (`ai:chip`, ai-speed §2.3),
+   *  and the set shown before it (back on screen if the call fails). */
+  streaming: { requestId: string; before: AiChipSet | null } | null;
 }
 
-const EMPTY: ChipEntry = { set: null, seenCount: null, loading: null, error: null, highlight: 0, view: { kind: "row" }, pending: null, replied: null, count: null, scheduled: null };
+const EMPTY: ChipEntry = { set: null, seenCount: null, loading: null, error: null, highlight: 0, view: { kind: "row" }, pending: null, replied: null, count: null, scheduled: null, streaming: null };
 
 /** A digit pressed in `loading` picks when the chips land within this long. */
 export const QUEUE_MS = 3000;
@@ -140,7 +143,29 @@ export function setRequestId(threadId: string, requestId: string): void {
 }
 
 export function failLoading(threadId: string, err: AiErrorView): void {
-  patchEntry(threadId, { loading: null, error: err, pending: null });
+  // Heads painted from a call that then failed are not a set: the one before comes back.
+  patchEntry(threadId, (e) => ({ loading: null, error: err, pending: null, streaming: null, ...(e.streaming ? { set: e.streaming.before } : {}) }));
+}
+
+/** `ai:chip`: the chips painted so far while the reply streams. Taken only while this call is
+ *  the one loading; a painted chip keeps its slot (the backend never reorders them), so the
+ *  highlight and digits stay put as more arrive. */
+export function landHeads(e: AiChipHeadEvent, nonDraft?: number): void {
+  const cur = chipEntry(e.threadId);
+  if (!cur.loading || (cur.loading.requestId !== null && cur.loading.requestId !== e.requestId)) return;
+  if (cur.view.kind !== "row" || !e.chips.chips.length) return;
+  const count = nonDraft ?? cur.count;
+  const streaming = cur.streaming?.requestId === e.requestId ? cur.streaming : { requestId: e.requestId, before: cur.set };
+  entries.set(e.threadId, {
+    ...cur,
+    set: e.chips,
+    seenCount: count ?? cur.seenCount,
+    loading: { ...cur.loading, requestId: e.requestId },
+    streaming,
+    error: null,
+    highlight: cur.streaming ? Math.min(cur.highlight, e.chips.chips.length - 1) : 0,
+  });
+  emit();
 }
 
 /** `ai:chips`: a chips call landed, or a preparation finished (same order, `prepared` set). A
@@ -155,14 +180,25 @@ export function landChips(e: AiChipsEvent, nonDraft?: number): void {
   const seen = incoming.current ? (count ?? cur.seenCount ?? null) : (cur.seenCount ?? (count !== null ? count - incoming.newerMessages : null));
   entries.set(e.threadId, {
     ...cur,
-    set: same && cur.set ? { ...incoming, chips: incoming.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : incoming,
+    set: same && cur.set ? { ...incoming, chips: keepSlots(cur.set.chips, incoming.chips).map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : incoming,
     seenCount: seen,
     loading: cur.loading && (e.requestId === null || cur.loading.requestId === null || cur.loading.requestId === e.requestId) ? null : cur.loading,
+    streaming: cur.streaming && (e.requestId === null || cur.streaming.requestId === e.requestId) ? null : cur.streaming,
     error: null,
     highlight: same ? cur.highlight : 0,
     replied: same ? cur.replied : null,
   });
   emit();
+}
+
+/** The same plan again (a preparation finished, or the stored set re-sent in its ranked
+ *  order): chips already on screen keep their digits, new ones follow (ai-speed §2.3; the ranked
+ *  order shows from the next open). */
+export function keepSlots(shown: AiChip[], incoming: AiChip[]): AiChip[] {
+  const byId = new Map(incoming.map((c) => [c.id, c]));
+  const kept = shown.map((c) => byId.get(c.id)).filter((c): c is AiChip => !!c);
+  if (kept.length === 0) return incoming;
+  return [...kept, ...incoming.filter((c) => !shown.some((x) => x.id === c.id))];
 }
 
 export function setHighlight(threadId: string, i: number): void {
@@ -241,7 +277,8 @@ export function rowState(threadId: string, e: ChipEntry = chipEntry(threadId)): 
   if (e.view.kind === "question") return "question";
   if (e.view.kind === "combine") return "combine";
   if (e.set && draftingChip(threadId)) return "drafting";
-  if (e.loading) return "loading";
+  // Heads painted while the reply streams are a row he can pick from (ai-speed §2.3).
+  if (e.loading && !(e.streaming && e.set?.chips.length)) return "loading";
   const set = e.set;
   if (e.error && (!set || !set.current)) return "error";
   if (!set) return "hidden";
@@ -305,11 +342,13 @@ function ensureEvents(): void {
     if (e.requestId) inflight.delete(e.requestId);
     landChips(e);
   }).catch(() => {});
+  void api.onAiChip((e) => landHeads(e)).catch(() => {});
   void api.onAiError((e: AiErrorEvent) => {
     const tid = inflight.get(e.requestId);
     if (!tid) return;
     inflight.delete(e.requestId);
-    if (e.code === "cancelled") return patchEntry(tid, { loading: null });
+    // Cancelled: heads painted from it are no set; the one before comes back.
+    if (e.code === "cancelled") return patchEntry(tid, (x) => ({ loading: null, pending: null, streaming: null, ...(x.streaming?.requestId === e.requestId ? { set: x.streaming.before } : {}) }));
     failLoading(tid, chipsError(e.code, e.message));
   }).catch(() => {});
 }
@@ -340,6 +379,9 @@ export function requestChips(threadId: string, accountId: string, reason: "summa
   if (!enabled) return;
   const cur = chipEntry(threadId);
   if (cur.loading) return;
+  // ⇧S on a conversation whose full set is stored and current: it is already on screen, and
+  // nothing is sent (ai-speed §6.3). ↻ / Update still ask again.
+  if (reason === "summary" && cur.set?.current && cur.set.source === "full" && cur.set.chips.length > 0 && !cur.set.quiet) return;
   startLoading(threadId, null);
   api.aiChipsRequest({ accountId, threadId, reason }).then(
     (st) => {

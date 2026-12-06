@@ -256,17 +256,18 @@ mod tests {
         let fired = Arc::new(Mutex::new(Vec::<String>::new()));
         let f2 = fired.clone();
         let t = std::thread::spawn(move || {
-            debounce_loop(rx, Duration::from_millis(100), |w| f2.lock().unwrap().push(w.into()))
+            // A wide quiet window and short gaps: a stalled CI runner must not split the burst.
+            debounce_loop(rx, Duration::from_millis(600), |w| f2.lock().unwrap().push(w.into()))
         });
         for _ in 0..5 {
             tx.send("network change").unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
         tx.send("system wake").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(*fired.lock().unwrap(), ["system wake"], "one fire per burst, last reason");
         tx.send("network change").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(fired.lock().unwrap().len(), 2, "a later burst fires again");
         drop(tx);
         t.join().unwrap();

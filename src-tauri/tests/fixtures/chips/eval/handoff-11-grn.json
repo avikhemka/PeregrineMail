@@ -36,7 +36,7 @@
     ]
   },
   "recorded": {
-    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Ask Kiran to share the GRN\", \"intent\": \"delegate\", \"p\": 0.6, \"mode\": \"forward\", \"to\": [\"kiran@northpeak.example\"], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask Kiran to share the GRN.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold, checking\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold, checking.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "chips": "{\"heads\": [{\"label\": \"Ask Kiran to share the GRN\", \"intent\": \"delegate\", \"p\": 0.6, \"mode\": \"forward\", \"needs_kind\": \"none\"}, {\"label\": \"Hold, checking\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"needs_kind\": \"none\"}], \"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"plans\": [{\"to\": [\"kiran@northpeak.example\"], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask Kiran to share the GRN.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold, checking.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
     "draft": "",
     "judge": ""
   },

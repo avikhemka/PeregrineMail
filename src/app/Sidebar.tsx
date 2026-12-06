@@ -542,7 +542,9 @@ function SidebarImpl({ view, onView, accounts, mailboxes, onAddAccount, onOpenAc
     if (e.detail !== 0 && navRef.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => navKey(e, { folds, fly, openFly, closeFly });
+  // A modal owns the keys: focus that slipped into the sidebar behind it (WebKit lets a fast Tab
+  // past a dialog's trap for a moment) must not swallow its Esc.
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => keysEnabled && navKey(e, { folds, fly, openFly, closeFly });
 
   const sidebarLabel = (title: string, extra: ReactNode) => (
     <span className="sb-label">

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remind-restore"
+description = "Enables the remind_restore command without any pre-configured scope."
+commands.allow = ["remind_restore"]
+
+[[permission]]
+identifier = "deny-remind-restore"
+description = "Denies the remind_restore command without any pre-configured scope."
+commands.deny = ["remind_restore"]

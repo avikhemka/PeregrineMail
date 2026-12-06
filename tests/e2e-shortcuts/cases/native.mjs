@@ -93,7 +93,8 @@ test("the UI reports which menu commands are live and their keys", {}, async (ap
   assert.equal(st.enabled["compose.new"], true);
   assert.deepEqual(st.keys["compose.new"], ["c", "mod+n"]);
   assert.equal(st.enabled["palette.open"], true);
-  assert.deepEqual(st.keys["layout.toggleSidebar"], ["mod+backslash"]);
+  assert.deepEqual(st.keys["layout.toggleSidebar"], ["mod+b", "mod+backslash"]);
+  assert.deepEqual(st.keys["layout.toggleReadingPane"], ["mod+shift+backslash"]);
 });
 
 test("a mailto: link never replaces an open composer: the new draft waits in Drafts with an Open toast", {}, async (app) => {
@@ -120,13 +121,13 @@ test("Dock / menu-bar icon / hotkey New Email over Settings or the palette close
   await app.until((s) => s.title === "Reminders" && s.dialogs.length === 0, "Open a view over the palette");
 });
 
-test("Dock / menu-bar icon / hotkey New Email over the Snooze or the Remind picker closes it and opens the composer", {}, async (app) => {
+test("Dock / menu-bar icon / hotkey New Email over the Remind me picker or the composer's Remind picker closes it and opens the composer", {}, async (app) => {
   await app.until((s) => s.rows.length > 0, "rows");
   await app.press("h");
-  await app.until((s) => s.dialogs.includes("Snooze until"), "Snooze picker open");
+  await app.until((s) => s.dialogs.includes("Remind me"), "Remind me picker open");
   await intent(app, { kind: "command", id: "compose.new" });
-  await composerUntil(app, (c) => c?.title === "New message", "New Email over the Snooze picker");
-  await app.until((s) => !s.dialogs.includes("Snooze until"), "Snooze picker closed");
+  await composerUntil(app, (c) => c?.title === "New message", "New Email over the Remind me picker");
+  await app.until((s) => !s.dialogs.includes("Remind me"), "Remind me picker closed");
   await app.press("escape");
   await composerUntil(app, (c) => c === null, "composer closed");
 

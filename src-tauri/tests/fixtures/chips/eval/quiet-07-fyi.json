@@ -33,7 +33,7 @@
   },
   "memory": {},
   "recorded": {
-    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.85, \"why\": \"FYI only\"}, \"asks\": [], \"chips\": []}",
+    "chips": "{\"heads\": [], \"language\": \"English\", \"no_reply\": {\"p\": 0.85, \"why\": \"FYI only\"}, \"asks\": [], \"plans\": []}",
     "draft": "",
     "judge": ""
   },
