@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiJob, type AiModel, type AiProvider, type AiStatus } from "../../lib/api";
 import { filterModels, isFree, jobModelInput, jobRows, modelTitle, PROVIDER_INFO, priceLabel, providerStatus, resetJobModelsInput, type JobRow } from "./settingsForm";
 import { refreshAiStatus } from "./store";
+import { applyRecommendedModels, recommendedState, useMyDefaultModel } from "./recommended";
 import { isImeKey } from "../../lib/keys";
 
 /** Searching is offered once the list is longer than this. */
@@ -45,6 +46,8 @@ export function JobModels({ provider, status, models }: { provider: AiProvider; 
     return { ...r, chosen, stale: false, model: models?.find((m) => m.id === (chosen ?? def)) ?? null };
   });
 
+  // The button acts on the active provider only (the preset is one setting for both).
+  const rec = provider === (status?.provider ?? "openrouter") ? recommendedState(status) : "unavailable";
   return (
     <JobModelsView
       provider={provider}
@@ -52,6 +55,10 @@ export function JobModels({ provider, status, models }: { provider: AiProvider; 
       rows={rows}
       models={models}
       error={error}
+      recommended={rec}
+      presetOn={status?.modelPreset === "recommended" && rec !== "unavailable"}
+      onRecommend={() => void applyRecommendedModels(status)}
+      onUseDefault={() => void useMyDefaultModel()}
       onPick={(job, id) => save(jobModelInput(provider, job, id), { [job]: id })}
       onReset={() => save(resetJobModelsInput(provider), Object.fromEntries(rows.map((r) => [r.id, null])))}
     />
@@ -65,6 +72,10 @@ export function JobModelsView({
   rows,
   models,
   error,
+  recommended = "unavailable",
+  presetOn = false,
+  onRecommend,
+  onUseDefault,
   onPick,
   onReset,
 }: {
@@ -73,6 +84,12 @@ export function JobModelsView({
   rows: JobRow[];
   models: AiModel[] | null;
   error?: string | null;
+  /** "Use recommended models" (ai-speed §6.2): off = the button acts; on = inert. */
+  recommended?: "unavailable" | "on" | "off";
+  /** The preset is on: "Use my default model" turns it off (the Model row's choice applies). */
+  presetOn?: boolean;
+  onRecommend?: () => void;
+  onUseDefault?: () => void;
   onPick: (job: AiJob, model: string | null) => void;
   onReset: () => void;
 }) {
@@ -80,6 +97,36 @@ export function JobModelsView({
   const def = models?.find((m) => m.id === defaultModel) ?? null;
   return (
     <>
+      {recommended !== "unavailable" && (
+        <div className="set-row ai-jobs-rec" data-setting-id="ai.jobsRecommended">
+          <div className="set-row-line">
+            <span className="set-row-label">
+              <span className="set-row-text">Recommended models</span>
+            </span>
+            <span className="set-row-ctl">
+              <button
+                className="set-btn ai-jobs-rec-btn"
+                type="button"
+                disabled={recommended === "on"}
+                aria-disabled={recommended === "on"}
+                onClick={recommended === "off" ? onRecommend : undefined}
+                data-tip={recommended === "on" ? "Every job without its own choice uses the recommended model" : "Clears the choices below; Z undoes"}
+              >
+                {recommended === "on" ? "Recommended models are on" : "Use recommended models"}
+              </button>
+              {presetOn && (
+                <button className="set-btn ai-jobs-rec-off" type="button" onClick={onUseDefault} data-tip="Every job without its own choice uses the Model above">
+                  Use my default model
+                </button>
+              )}
+            </span>
+          </div>
+          <div className="ai-jobs-rec-hint">
+            Fast model for summaries, chips and checks; strong model for writing. About $3–9 a month for light to typical use.
+            {presetOn ? " Choosing a Model above also turns this off." : ""}
+          </div>
+        </div>
+      )}
       <ul className="ai-jobs">
         {rows.map((r) => (
           <JobModelRow key={r.id} row={r} provider={provider} models={models} defaultModel={defaultModel} defaultInfo={def} onPick={(id) => onPick(r.id, id)} />
@@ -123,11 +170,15 @@ function JobModelRow({
 }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
-  const defaultName = defaultModel ? modelTitle(defaultInfo, defaultModel) : "none chosen";
+  const recInfo = row.recommended ? (models?.find((m) => m.id === row.recommended) ?? null) : null;
+  const recName = row.recommended ? modelTitle(recInfo, row.recommended) : null;
+  const defaultName = recName ?? (defaultModel ? modelTitle(defaultInfo, defaultModel) : "none chosen");
   const useDefault = !row.chosen || row.stale;
   // A job on the default model just says so (its name and price are on the Model row above);
-  // only overridden jobs show a model and price, so they stand out.
-  const shownName = useDefault ? "Default" : modelTitle(row.model, row.chosen);
+  // only overridden jobs show a model and price, so they stand out. With the preset on, a job
+  // without its own choice says which recommended model it uses.
+  const shownName = useDefault ? (recName ? `Recommended · ${recName}` : "Default") : modelTitle(row.model, row.chosen);
+  const differs = !useDefault && !!row.recommended && row.chosen !== row.recommended;
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) btn.current?.focus();
@@ -147,7 +198,7 @@ function JobModelRow({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${row.label}: ${shownName}`}
-        data-tip={useDefault ? `Default: ${defaultName}` : row.chosen ?? undefined}
+        data-tip={useDefault ? `${recName ? "Recommended" : "Default"}: ${defaultName}` : row.chosen ?? undefined}
         // While the list is open the button's mousedown would blur (and close) it and the
         // click reopen it: keep focus in the list so the click closes it instead.
         onMouseDown={(e) => open && e.preventDefault()}
@@ -155,6 +206,7 @@ function JobModelRow({
       >
         <span className="ai-job-model">{shownName}</span>
         {!useDefault && row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
+        {differs && <span className="ai-job-differs">differs from recommended</span>}
         <span className="set-select-chev" aria-hidden="true" />
       </button>
       </span>
@@ -164,7 +216,7 @@ function JobModelRow({
           {PROVIDER_INFO[provider].label} no longer offers {row.chosen}; using the default.
         </div>
       )}
-      {open && <JobModelMenu provider={provider} models={models} current={useDefault ? null : row.chosen} defaultName={defaultName} defaultInfo={defaultInfo} label={row.label} onPick={(id) => (onPick(id), close(true))} onClose={close} />}
+      {open && <JobModelMenu provider={provider} models={models} current={useDefault ? null : row.chosen} defaultName={defaultName} defaultInfo={recInfo ?? defaultInfo} defaultWord={recName ? "Recommended" : "Default"} label={row.label} onPick={(id) => (onPick(id), close(true))} onClose={close} />}
     </li>
   );
 }
@@ -175,6 +227,7 @@ function JobModelMenu({
   current,
   defaultName,
   defaultInfo,
+  defaultWord = "Default",
   label,
   onPick,
   onClose,
@@ -184,6 +237,8 @@ function JobModelMenu({
   current: string | null;
   defaultName: string;
   defaultInfo: AiModel | null;
+  /** The first option's word: "Default", or "Recommended" while the preset is on. */
+  defaultWord?: string;
   label: string;
   onPick: (model: string | null) => void;
   onClose: (refocus: boolean) => void;
@@ -277,7 +332,7 @@ function JobModelMenu({
                 onClick={() => onPick(id)}
                 data-tip={m?.id}
               >
-                <span className="ai-job-opt-name">{m ? modelTitle(m, m.id) : `Default (${defaultName})`}</span>
+                <span className="ai-job-opt-name">{m ? modelTitle(m, m.id) : `${defaultWord} (${defaultName})`}</span>
                 {info && <span className={`ai-job-price${isFree(info) ? " is-free" : ""}`}>{priceLabel(info)}</span>}
               </li>
             );

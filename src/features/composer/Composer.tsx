@@ -1333,7 +1333,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           aria-haspopup="dialog"
           aria-expanded={laterOpen}
         >
-          <IconClockSmall size={13} /> Later
+          <IconClockSmall size={13} /> <span className="cmp-word">Later</span>
         </button>
         {scheduled && (
           <span className="cmp-scheduled" data-tip={keeps ? "Sending puts it back in Scheduled for this time. Clear it to send now." : "That time has passed: it sends now."}>

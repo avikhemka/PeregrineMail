@@ -13,6 +13,7 @@
 //        ?aifail=0        never fail randomly
 //        ?aispend=demo    Settings → AI → Spend starts with a month of made-up history
 //        ?aijobs=demo     a few per-job models (Settings → AI → Model for each job), one stale
+//        ?aipreset=recommended  the recommended models are on from the start (ai-speed §6)
 //        ?trcut=1         every translation comes back incomplete (cut to fit the model): shown
 //                         with a note and not stored, like the backend
 //        ?aistatusdelay=ms  the first ai_status answers this late (a slow Keychain read at
@@ -148,7 +149,14 @@ export function installAiMock(d: Deps): void {
     accountEnabled: {} as Record<string, boolean>,
     /** AI-6 writing-style profiles by account (`?aistyle=1` seeds one for every account). */
     styles: {} as Record<string, string>,
+    /** `ai.modelPreset` (ai-speed §6): `?aipreset=recommended` starts with it on. */
+    preset: (params.get("aipreset") === "recommended" ? "recommended" : "custom") as "recommended" | "custom",
   };
+  /** The backend's recommended table (Claude API ids; OpenRouter offers none in the mock list). */
+  const RECOMMENDED: Partial<Record<AiJob, string>> = Object.fromEntries(
+    AI_JOBS.map((j) => [j.id, ["draft", "ask", "style", "reply-draft"].includes(j.id) ? "claude-sonnet-5-5" : "claude-haiku-5-5"]),
+  );
+  const recommendedOf = (p: AiProvider): Partial<Record<AiJob, string>> => (p === "anthropic" ? { ...RECOMMENDED } : {});
   // `?autosum=1`: Automatic summaries on from the start (e2e: list rows with one-liners).
   if (params.get("autosum") === "1") settingsMock.set("ai.auto.summaries", true);
   /** "Action for you" form of the next mock summaries (e2e: `aiSummaryAction(form)`); null = by
@@ -218,7 +226,8 @@ export function installAiMock(d: Deps): void {
    *  no longer offers it), else the default. */
   const jobOf = (p: AiProvider, job: AiJob) => {
     const c = st.jobModels[p][job];
-    return c && modelsOf(p).some((m) => m.id === c) ? c : defaultOf(p);
+    if (c && modelsOf(p).some((m) => m.id === c)) return c;
+    return (st.preset === "recommended" ? recommendedOf(p)[job] : undefined) ?? defaultOf(p);
   };
   const staleOf = (p: AiProvider) => (Object.entries(st.jobModels[p]) as [AiJob, string][]).filter(([, m]) => !modelsOf(p).some((x) => x.id === m)).map(([j]) => j);
   const modelOf = (job: AiJob, m?: string | null) => {
@@ -802,19 +811,23 @@ export function installAiMock(d: Deps): void {
     const per: Record<string, boolean> = {};
     for (const a of d.accounts()) per[a.id] = st.accountEnabled[a.id] !== false;
     const providers = {
-      openrouter: { configured: !!st.keys.openrouter, defaultModel: defaultOf("openrouter"), jobModels: { ...st.jobModels.openrouter }, staleJobs: staleOf("openrouter") },
-      anthropic: { configured: !!st.keys.anthropic, defaultModel: defaultOf("anthropic"), jobModels: { ...st.jobModels.anthropic }, staleJobs: staleOf("anthropic") },
+      openrouter: { configured: !!st.keys.openrouter, defaultModel: defaultOf("openrouter"), jobModels: { ...st.jobModels.openrouter }, staleJobs: staleOf("openrouter"), recommended: recommendedOf("openrouter") },
+      anthropic: { configured: !!st.keys.anthropic, defaultModel: defaultOf("anthropic"), jobModels: { ...st.jobModels.anthropic }, staleJobs: staleOf("anthropic"), recommended: recommendedOf("anthropic") },
     };
     const styleProfiles: Record<string, boolean> = {};
     for (const [id, t] of Object.entries(st.styles)) if (t.trim()) styleProfiles[id] = true;
     const chipSettings: AiChipsSettings = chips ? { ...chips.settings } : { enabled: false, prepare: true, auto: false, autoPerDay: 10, learn: true };
-    return { configured: providers[st.provider].configured, defaultModel: providers[st.provider].defaultModel, perAccountEnabled: per, provider: st.provider, providers, styleProfiles, chips: chipSettings };
+    return { configured: providers[st.provider].configured, defaultModel: providers[st.provider].defaultModel, perAccountEnabled: per, provider: st.provider, providers, styleProfiles, chips: chipSettings, modelPreset: st.preset };
   });
   register("ai_settings_set", async ({ settings }) => {
     await wait(5, 20);
     const s = (settings ?? {}) as AiSettingsInput;
     if (s.provider) st.provider = s.provider;
-    if (s.defaultModel !== undefined && s.defaultModel !== null) st.models[s.modelProvider ?? st.provider] = s.defaultModel || null;
+    if (s.defaultModel !== undefined && s.defaultModel !== null) {
+      st.models[s.modelProvider ?? st.provider] = s.defaultModel || null;
+      // As the backend: choosing a default model turns the recommended preset off.
+      if (s.defaultModel && !s.modelPreset) st.preset = "custom";
+    }
     if (s.jobModels) {
       const m = st.jobModels[s.modelProvider ?? st.provider];
       for (const [job, id] of Object.entries(s.jobModels) as [AiJob, string][]) {
@@ -825,6 +838,7 @@ export function installAiMock(d: Deps): void {
     }
     if (s.accountEnabled) Object.assign(st.accountEnabled, s.accountEnabled);
     if (s.chips && chips) Object.assign(chips.settings, s.chips);
+    if (s.modelPreset) st.preset = s.modelPreset;
   });
   register("ai_models", async ({ refresh, provider }) => {
     const p = (provider as AiProvider | null) ?? st.provider;

@@ -328,14 +328,15 @@ async fn daily_request_and_token_caps() {
 async fn token_cap_never_starts_a_request_that_would_cross_it() {
     let e = env();
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
-    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(2000));
+    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(2200));
     // Sized for the plain line prompt (answer chips' lite-chips line off).
     e.set(reg::CHIPS_ENABLED_KEY, json!(false));
-    // Each line request is billed 1 000 tokens; t3 alone is estimated near 2 500 tokens (its long
-    // text plus the prompt with the owner and the "Action for you" rules): it never goes out today.
-    e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(1000))));
+    // t1 is billed 1 000 tokens, t4 1 200 (estimated near 1 200 each); t3 is estimated near 1 700
+    // (its long text, cut to 4,000 characters for the newest message, plus the prompt with the
+    // owner and the "Action for you" rules): it never fits in what is left today.
+    e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(if subject_of(req) == "t4" { 1200 } else { 1000 }))));
     let mut last = e.run(NOW).await;
-    assert_eq!(last, Outcome::Worked(1), "t1 fits, t3 does not");
+    assert_eq!(last, Outcome::Worked(1), "t1 fits; t3 with it does not");
     for i in 1..5 {
         if !matches!(last, Outcome::Worked(_)) {
             break;

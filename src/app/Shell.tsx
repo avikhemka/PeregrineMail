@@ -1,17 +1,21 @@
 import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
-import { keymap } from "../lib/keys";
+import { chordFromEvent, isEditableTarget, keymap } from "../lib/keys";
 import { chordOptions, moreCmds } from "./chordHint";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
-import { ThreadList } from "../features/threads/ThreadList";
+import { ROW_H, ROW_H_PANE, ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
 import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
+import { DwellTimer, PaneFollower, followMode } from "../features/thread/paneFollow";
+import { PaneDivider, PaneEmpty, PaneSelection, PaneServerRow, syncDividerAria } from "../features/thread/PaneParts";
+import { PANE_LIST_DEFAULT, clampListWidth, paneFits } from "../features/settings/layout";
 import { installImageTrustRefresh, onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
 import { readingApi } from "../features/thread/readingApi";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
@@ -63,7 +67,7 @@ import { nextSnoozed, remindTitle } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
 import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
-import { getSetting, setSetting, useSettings } from "../features/settings/store";
+import { getSetting, readingPaneNow, setSetting, toggleReadingPane, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
@@ -176,6 +180,12 @@ function noticeToast(n: Notice) {
           : (n.error?.what || n.error?.key || "The server rejected it."),
   });
 }
+
+/** The caret is in a field of the list column (the search field): a preview there is not a read. */
+const typingInList = () => {
+  const a = document.activeElement;
+  return !!a && isEditableTarget(a) && !!a.closest(".main-listcol");
+};
 
 export function Shell() {
   const { accounts: accountList, mailboxes, mailboxesAsOf, myEmails, reloadAccounts } = useAppData();
@@ -336,9 +346,30 @@ export function Shell() {
   const lastTriageAt = useRef(0);
   const now = useToday(version);
 
+  // ── Reading pane (docs/reading-pane.md) ──
+  // `openId` keeps its meaning: the conversation owns the keyboard (thread context). In the pane
+  // layout it is set only while the pane region is active; `paneId` is what the pane shows (the
+  // list cursor's conversation, followed by paneFollow.ts, or `openId`).
+  const settingsState = useSettings();
+  const paneSetting = readingPaneNow(settingsState);
+  const paneListWant = settingsState.values["layout.paneListWidth"] ?? PANE_LIST_DEFAULT;
+  const mainRef = useRef<HTMLElement>(null);
+  // Measured before the first paint (a layout effect below); false until then, so a window that is
+  // too narrow never shows the pane for a frame.
+  const [paneFit, setPaneFit] = useState(false);
+  const pane = paneSetting && paneFit && !focusOn && panel === null;
+  const [followId, setFollowId] = useState<string | null>(null);
+  const [follower] = useState(() => new PaneFollower(setFollowId, SEARCH_WARM_QUIET_MS));
+  /** The last cursor move came from a held key's auto-repeat (the pane waits for it to stop). */
+  const moveRepeat = useRef(false);
+  /** Snoozed's cursor (SnoozedView reports it): the pane follows it there. */
+  const [snzCursor, setSnzCursor] = useState<string | null>(null);
+  const paneId = pane ? (openId ?? followId) : null;
+  const paneMarkAfter = settingsState.values["reading.paneMarkReadAfter"];
+
   // Latest values for callbacks that outlive a render (send-and-mark-done).
-  const live = useRef({ rows, view, openId });
-  live.current = { rows, view, openId };
+  const live = useRef({ rows, view, openId, pane, paneId, paneMarkAfter });
+  live.current = { rows, view, openId, pane, paneId, paneMarkAfter };
 
   // Bench hook (dev and bench builds only): check the first `n` rows of the list, loading
   // pages as needed (bench/ui/run.mjs, ui.bulk_done_*). Returns how many were checked.
@@ -437,9 +468,10 @@ export function Shell() {
   // undoes the E); U marks it unread again. It runs when the conversation is actually on
   // screen (ThreadView onShown), whatever opened it (Enter, J/K, after an action, Snoozed, an
   // AI answer's source, Drafts); threads skipped past with J and prefetches are never marked.
-  const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
-  const onThreadShown = (id: string) => {
-    if (!markReadOnOpen || id !== live.current.openId) return;
+  const markReadOnOpen = settingsState.values["reading.markReadOnOpen"] !== false;
+  const markReadOnOpenRef = useRef(markReadOnOpen);
+  markReadOnOpenRef.current = markReadOnOpen;
+  const markRead = (id: string) => {
     const r = live.current.rows;
     const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
     const row = at >= 0 ? r.get(at) : (focusRow(id) ?? rowFromDetail(id));
@@ -449,6 +481,36 @@ export function Shell() {
     } catch {
       /* not possible here: leave it unread */
     }
+  };
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  // Reading pane §6: a conversation previewed beside the list counts as read after it has been
+  // on screen `reading.paneMarkReadAfter` seconds (the window visible); moving on, U, a modal or
+  // a layout switch cancels it.
+  // While the caret is in the search field the top hit only previews: typing a query and
+  // pausing is not reading it. The dwell waits until the field is left (submit, J, a click).
+  const [dwell] = useState(
+    () =>
+      new DwellTimer((id) => {
+        const l = live.current;
+        if (!(l.pane && !l.openId && l.paneId === id)) return;
+        if (typingInList()) return dwell.start(id, Math.max(0.5, l.paneMarkAfter ?? 0));
+        markReadRef.current(id);
+      }),
+  );
+  /** The conversation marked read on open for the current showing (one mark per open, however
+   *  it was opened: onShown, ↵ on a conversation already beside the list, a click into the pane). */
+  const markedOpen = useRef<string | null>(null);
+  const markOpenRead = (id: string) => {
+    if (markedOpen.current === id) return;
+    markedOpen.current = id;
+    markRead(id);
+  };
+  const onThreadShown = (id: string) => {
+    if (!markReadOnOpen) return;
+    const l = live.current;
+    if (id === l.openId) return markOpenRead(id);
+    if (l.pane && !l.openId && id === l.paneId) dwell.start(id, paneMarkAfter);
   };
 
   /** A focus queue row with every pending change on it (the list may not hold that row). */
@@ -475,11 +537,19 @@ export function Shell() {
       return true;
     }
     travel.current = delta < 0 ? -1 : 1;
+    moveRepeat.current = keymap.currentRepeat;
     setSel({ index, id: row.id });
     if (openId) setOpenId(row.id);
     return true;
   };
 
+  /** Reading pane: a click on a row shows it beside the list, now; the keyboard stays in the list. */
+  const previewAt = useCallback((index: number) => {
+    const row = live.current.rows.get(index);
+    if (!row) return;
+    moveRepeat.current = false;
+    setSel({ index, id: row.id });
+  }, []);
   const openAt = useCallback(
     (index: number) => {
       const row = live.current.rows.get(index);
@@ -498,6 +568,9 @@ export function Shell() {
       // The list (and its checkboxes) is hidden now: keys act on the open thread only.
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
+      // Reading pane: ↵ / O / Space moves into a conversation already on screen (no new onShown);
+      // the region effect below marks it read at once (P1). A server-only row downloads now.
+      if (live.current.pane) follower.set(row.id);
     },
     [], // stable (reads the latest rows), so memoised rows skip re-rendering (Q3)
   );
@@ -913,6 +986,11 @@ export function Shell() {
       return true;
     }
     if (threadId) prefetchThread(threadId);
+    // Reading pane: replying to (or forwarding) the conversation previewed beside the list reads it.
+    if (threadId && live.current.pane && !live.current.openId && markReadOnOpen) {
+      dwell.cancel();
+      markRead(threadId);
+    }
     const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
     setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now(), ...(chip ? { chip } : {}) });
     return true;
@@ -938,7 +1016,7 @@ export function Shell() {
   const onReplyTarget = useCallback((tid: string, id: string | null) => {
     replyMsg.current = id ? { tid, id } : replyMsg.current?.tid === tid ? null : replyMsg.current;
   }, []);
-  const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
+  const replyMsgFor = (threadId: string) => (threadId === (openId ?? paneId) && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
   const reopenDraft = (d: DraftState, chip?: ChipComposeInit) =>
     setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now(), ...(chip ? { chip } : {}) });
@@ -1564,7 +1642,11 @@ export function Shell() {
   // Triage (ACT-1, ACT-3, ACT-4)
   useCommand("triage.archive", () => actOn((t, o) => a().archive(t, o)), listKeys);
   useCommand("triage.trash", () => actOn((t, o) => a().trash(t, o)), listKeys);
-  useCommand("triage.unread", () => actOn((t, o) => a().toggleUnread(t, o)), listKeys);
+  useCommand("triage.unread", () => {
+    // U on the previewed conversation: it stays unread (no mark-read when its time comes).
+    dwell.cancel();
+    return actOn((t, o) => a().toggleUnread(t, o));
+  }, listKeys);
   useCommand("triage.star", () => actOn((t, o) => a().toggleStar(t, o)), listKeys);
   useCommand("triage.spam", () => actOn((t, o) => a().spam(t, o)), listKeys);
   useCommand("triage.move", () => {
@@ -1754,6 +1836,147 @@ export function Shell() {
     void setSetting("focus.order", o);
   };
 
+  // ── Reading pane: follow the cursor (paneFollow.ts), regions, mark-read dwell ──
+  // The cursor's conversation in the list region. Rows checked: the pane shows the selection
+  // card and keeps what it had. A server-only search row is never downloaded on a cursor move.
+  const cursorRow = rows.get(sel.index);
+  const listTarget = !pane || openId || checked.size ? undefined : snoozedView ? snzCursor : cursorRow && !cursorRow.server ? cursorRow.id : null;
+  const followSettling = search.active && !openId && sel.id === null;
+  useLayoutEffect(() => {
+    if (!pane) {
+      follower.reset();
+      setFollowId(null);
+      return;
+    }
+    if (openId) {
+      follower.set(openId);
+      return;
+    }
+    if (listTarget === undefined) return;
+    const repeat = moveRepeat.current;
+    moveRepeat.current = false;
+    follower.request(listTarget, followMode({ repeat, settling: followSettling && listTarget !== null }));
+  }, [pane, openId, listTarget, followSettling, follower]);
+  // A key that acts on the pane's conversation (reply, chips, message keys, ⇧S, ⌘F, ↵) first
+  // applies a switch still waiting (a held J just released, settling search results), so it
+  // never acts on a stale pane. Moving keys keep the wait.
+  useEffect(() => {
+    const MOVES = new Set(["nav.down", "nav.up", "select.extendDown", "select.extendUp"]);
+    const on = (e: KeyboardEvent) => {
+      if (!follower.pending || e.repeat) return;
+      const chord = chordFromEvent(e);
+      if (!chord || keymap.commandsFor(chord).some((id) => MOVES.has(id))) return;
+      flushSync(() => void follower.flush());
+    };
+    window.addEventListener("keydown", on, true);
+    return () => window.removeEventListener("keydown", on, true);
+  }, [follower]);
+  // Moving into the pane (↵ / O / Space, a click in the pane or its message, ↵ in Reminders, a
+  // notification) opens the conversation already on screen: ThreadView reports no new onShown,
+  // so it is marked read here, once. J / K inside the pane mark through onShown as in Single
+  // (rows skipped past with a held J are never marked). Leaving a conversation ends its showing.
+  const prevOpen = useRef(openId);
+  useEffect(() => {
+    const was = prevOpen.current;
+    prevOpen.current = openId;
+    if (!openId) markedOpen.current = null;
+    else if (pane && !was && markReadOnOpen) {
+      dwell.cancel();
+      markOpenRead(openId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, pane]);
+  // The dwell belongs to the conversation on screen in the list region, with nothing over it.
+  useEffect(() => {
+    if (!pane || openId || modal || !paneId || dwell.current !== paneId) dwell.cancel();
+  }, [pane, openId, modal, paneId, dwell]);
+  useEffect(() => () => dwell.cancel(), [dwell]);
+  // Bench (dev builds): the pane's switches (ui.pane_hold_j), and keydown → the region switch
+  // committed (ui.pane_focus_enter: ↵ only changes a class, the conversation is not remounted).
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __pgPaneSwitches?: () => number };
+    w.__pgPaneSwitches = () => follower.switches;
+    return () => {
+      delete w.__pgPaneSwitches;
+    };
+  }, [follower]);
+  const paneRegionKey = pane ? (openId ? "pane" : "list") : null;
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || paneRegionKey !== "pane") return;
+    const t0 = window.__pgLastKeyAt;
+    if (t0 === undefined) return;
+    const w = window as unknown as { __pgPaneFocus?: number[] };
+    const a = (w.__pgPaneFocus ??= []);
+    a.push(performance.now() - t0);
+    if (a.length > 500) a.shift();
+  }, [paneRegionKey]);
+
+  // Does the pane fit? A ResizeObserver on the main area (the sidebar is 236 or 78 px wide, so
+  // not a media query). The list column's width is written straight to a CSS variable: a window
+  // resize never re-renders the shell.
+  const paneWantRef = useRef(paneListWant);
+  paneWantRef.current = paneListWant;
+  const mainWidth = useRef(0);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const apply = () => {
+      const w = el.clientWidth;
+      mainWidth.current = w;
+      const lw = clampListWidth(paneWantRef.current, w);
+      el.style.setProperty("--pane-list-w", `${lw}px`);
+      syncDividerAria(el, lw);
+      setPaneFit((was) => paneFits(w, was));
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    mainRef.current?.style.setProperty("--pane-list-w", `${clampListWidth(paneListWant, mainWidth.current || 1e6)}px`);
+  }, [paneListWant, pane]);
+  const paneFitRef = useRef(paneFit);
+  paneFitRef.current = paneFit;
+
+  // ⌘⇧\, the palette and View › Reading Pane. The setting is the user's: a window too narrow
+  // still turns it on, and says when it shows.
+  useEffect(() => {
+    keymap.retitle("layout.toggleReadingPane", paneSetting ? "Turn reading pane off" : "Turn reading pane on");
+  }, [paneSetting]);
+  useCommand("layout.toggleReadingPane", () => {
+    const on = !readingPaneNow();
+    void toggleReadingPane().then((r) => {
+      if (!r.ok) showToast({ key: "pane", tone: "danger", text: "Couldn’t save the layout", detail: r.reason });
+    });
+    if (on && !paneFitRef.current) showToast({ key: "pane", text: "The reading pane shows when the window is wider", ttl: 3000 });
+    return true;
+  }, !modal && !focusOn);
+  /** A click in the pane makes it the keyboard's region; one in the list column, the list's. */
+  const paneRegion = (e: { target: EventTarget | null }) => {
+    if (!pane || openId || !paneId || checked.size) return;
+    const t = e.target as Element;
+    if (t.closest("a[href], input, textarea, select, [contenteditable=true], .composer")) return;
+    setOpenId(paneId);
+  };
+  const listRegion = () => {
+    if (pane && openId) setOpenId(null);
+  };
+  // A click inside a message body never reaches the pane (the frame is its own document): the
+  // frame's focus hand-back (MailFrame installFrameFocus) says so with pg:frame-picked instead.
+  const paneRef = useRef<HTMLElement>(null);
+  const paneRegionRef = useRef(paneRegion);
+  paneRegionRef.current = paneRegion;
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const on = (e: Event) => paneRegionRef.current({ target: e.target });
+    el.addEventListener("pg:frame-picked", on);
+    return () => el.removeEventListener("pg:frame-picked", on);
+  }, [pane]);
+
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
     return true;
@@ -1818,6 +2041,12 @@ export function Shell() {
     () => (openId ? (rows.get(sel.index)?.id === openId ? rows.get(sel.index) : rows.get(rows.indexOf(openId))) : undefined),
     [rows, openId, sel.index],
   );
+  const paneRow = useMemo(
+    () => (paneId ? (rows.get(sel.index)?.id === paneId ? rows.get(sel.index) : rows.get(rows.indexOf(paneId))) : undefined),
+    [rows, paneId, sel.index],
+  );
+  /** The list's title and counts are on screen (Single with nothing open, or the pane layout). */
+  const listShown = !openId || pane;
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -1852,10 +2081,16 @@ export function Shell() {
         mailboxes={sidebarMailboxes}
         onAddAccount={sidebarAddAccount}
         onOpenAccounts={sidebarOpenAccounts}
-        keysEnabled={!modal}
+        // ⌘B / ⌘\ do nothing in focus mode: the sidebar is hidden there.
+        keysEnabled={!modal && !focusOn}
         thinkLater={sidebarThinkLater}
       />
-      <main className="main">
+      <main
+        ref={mainRef}
+        className={`main${pane ? " main--pane" : ""}`}
+        data-pane-region={pane ? (openId ? "pane" : "list") : undefined}
+        style={pane ? { ["--row-h" as string]: `${ROW_H_PANE}px` } : undefined}
+      >
         {focus && (
           <FocusBar
             s={focus}
@@ -1864,17 +2099,19 @@ export function Shell() {
             onOrder={setFocusOrder}
           />
         )}
-        <div className="main-bar" data-tauri-drag-region hidden={focusOn}>
-          {!openId && search.active && (
+        <div className="main-listcol" onPointerDown={pane ? listRegion : undefined}>
+        <div className={`main-bar${listShown && search.active ? " main-bar--search" : ""}`} data-tauri-drag-region hidden={focusOn}>
+          {listShown && search.active && (
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
           )}
-          {!openId && search.active && checked.size > 0 && (
+          {/* Beside the reading pane the selection card says it (the bar is the search field's). */}
+          {listShown && search.active && checked.size > 0 && !pane && (
             <span className="main-sub main-selected" data-tip="Actions apply to the selection. Esc clears it.">
               {plural(selectedCount, "conversation")} selected
               <kbd>Esc</kbd>
             </span>
           )}
-          {!openId && !search.active && (
+          {listShown && !search.active && (
             <div className="main-title" data-tauri-drag-region>
               <h1 data-tauri-drag-region>{title}</h1>
               {vAccount && (
@@ -1923,7 +2160,7 @@ export function Shell() {
           </button>
         </div>
 
-        <div className="main-body" hidden={!!openId || focusOn}>
+        <div className="main-body" hidden={(!!openId && !pane) || focusOn}>
           {panel === "scheduled" ? (
             <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenScheduled} />
           ) : snoozedView ? (
@@ -1937,6 +2174,7 @@ export function Shell() {
               onOrder={(ids) => {
                 snoozedOrder.current = ids;
               }}
+              onCursor={setSnzCursor}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -1954,9 +2192,11 @@ export function Shell() {
               onAction={rowAction}
               version={version}
               viewKey={vkey}
-              active={!openId}
+              active={!openId || pane}
               selectedIndex={sel.index}
-              onOpen={openAt}
+              onOpen={pane ? previewAt : openAt}
+              onOpenFocus={pane ? openAt : undefined}
+              rowHeight={pane ? ROW_H_PANE : ROW_H}
               accounts={accounts}
               mine={myEmails}
               now={now}
@@ -1974,8 +2214,43 @@ export function Shell() {
           </div>
           )}
         </div>
+        </div>
 
-        {openId && (
+        {pane && (
+          <section
+            ref={paneRef}
+            className="pane"
+            aria-label="Reading pane"
+            data-pane-id={paneId ?? ""}
+            onPointerDown={paneRegion}
+          >
+            {checked.size > 0 && !openId ? (
+              <PaneSelection count={selectedCount} all={!!allSel} title={title} />
+            ) : !openId && cursorRow?.server && !snoozedView ? (
+              <PaneServerRow row={cursorRow} mine={myEmails} />
+            ) : paneId ? (
+              <ThreadView
+                threadId={paneId}
+                backLabel={search.active ? "Search" : title}
+                neighbours={neighbours}
+                accounts={accounts}
+                mine={myEmails}
+                now={now}
+                onBack={() => setOpenId(null)}
+                rowStarred={paneRow?.starred}
+                rowUnread={paneRow?.unread}
+                onShown={onThreadShown}
+                keyScope={modal ? "none" : openId ? "full" : "preview"}
+                onReplyTarget={onReplyTarget}
+              />
+            ) : (
+              <PaneEmpty loading={!snoozedView && rows.total === null} />
+            )}
+          </section>
+        )}
+        {pane && <PaneDivider mainRef={mainRef} width={paneListWant} />}
+
+        {openId && !pane && (
           <ThreadView
             threadId={openId}
             backLabel={focusOn ? "Leave focus" : search.active ? "Search" : title}
@@ -1987,7 +2262,7 @@ export function Shell() {
             rowStarred={openRow?.starred}
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
-            keysActive={!modal}
+            keyScope={modal ? "none" : "full"}
             onReplyTarget={onReplyTarget}
           />
         )}

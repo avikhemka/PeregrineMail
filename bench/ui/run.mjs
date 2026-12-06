@@ -156,6 +156,87 @@ async function sidebarBench() {
   }
   record("ui.sidebar_load", load, 8);
 }
+// Reading pane (docs/reading-pane.md §10): the pane on (?pane=right), a 2,000-thread inbox.
+// ui.pane_follow_j: J in the list, next row warm -> cursor moved and the pane painted with it
+// (__pgKeyTimings; the switch is in the keypress commit, checked by data-pane-id);
+// ui.pane_follow_to_stable: the same to every open body at its final height (__pgThreadStable);
+// ui.pane_hold_j: pane switches during 20 auto-repeat J at 33 ms (value);
+// ui.key_e_done_pane: E in the list -> row gone, cursor on the next, the pane painted with it;
+// ui.pane_focus_enter: Enter -> the region switch committed (__pgPaneFocus; no remount);
+// ui.pane_divider_frame: the work per divider pointermove (__pgPaneDivider: a CSS variable write).
+async function paneBench() {
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=2000&newmail=0&pane=right&reject=0`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5 && document.querySelector("section.pane article.tv"), null, { timeout: 60_000 });
+  await sleep(600);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const hook6 = async (name, act, settle = 150) => {
+    await p6.evaluate((n) => (window[n] = []), name);
+    await act();
+    await sleep(settle);
+    return p6.evaluate((n) => window[n] ?? [], name);
+  };
+  const synced = () => p6.evaluate(() => document.querySelector("section.pane")?.dataset.paneId === document.querySelector(".tl [aria-selected=true]")?.getAttribute("data-thread-id"));
+  for (let i = 0; i < 5; i++) await p6.keyboard.press("j");
+  await sleep(300);
+  const follow = [];
+  let lagged = 0;
+  for (let i = 0; i < 40; i++) {
+    follow.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("j"), 150)));
+    if (!(await synced())) lagged++;
+  }
+  record("ui.pane_follow_j", follow, 50);
+  if (lagged) results.notes.push(`ui.pane_follow_j: the pane was behind the cursor after ${lagged} of 40 presses`);
+  const stable = [];
+  for (let i = 0; i < 30; i++) stable.push(...(await hook6("__pgThreadStable", () => p6.keyboard.press("j"), 300)));
+  record("ui.pane_follow_to_stable", stable, 100);
+  // Held J: 20 auto-repeats 33 ms apart, then let go.
+  const sw0 = await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0);
+  await p6.keyboard.down("j");
+  for (let i = 0; i < 20; i++) {
+    await sleep(33);
+    await p6.keyboard.down("j");
+  }
+  await p6.keyboard.up("j");
+  await sleep(300);
+  const holdSwitches = (await p6.evaluate(() => window.__pgPaneSwitches?.() ?? 0)) - sw0;
+  results.metrics["ui.pane_hold_j"] = { value: holdSwitches, budget: 2, note: "pane switches during 20 held-J repeats (trailing 90 ms rule)" };
+  console.error(`${"ui.pane_hold_j".padEnd(30)} value ${holdSwitches} switches`);
+  record("ui.key_e_done_pane", await (async () => {
+    const out = [];
+    for (let i = 0; i < 30; i++) out.push(...(await hook6("__pgKeyTimings", () => p6.keyboard.press("e"), 150)));
+    return out;
+  })(), 50);
+  const focus = [];
+  for (let i = 0; i < 30; i++) {
+    focus.push(...(await hook6("__pgPaneFocus", () => p6.keyboard.press("Enter"), 80)));
+    await p6.keyboard.press("Escape");
+    await sleep(80);
+  }
+  record("ui.pane_focus_enter", focus, 16);
+  const box = await p6.locator(".pane-divider").boundingBox();
+  const y = box.y + box.height / 2;
+  const frames = await hook6("__pgPaneDivider", async () => {
+    for (let r = 0; r < 3; r++) {
+      await p6.mouse.move(box.x + 4, y);
+      await p6.mouse.down();
+      for (let i = 1; i <= 30; i++) {
+        await p6.mouse.move(box.x + 4 + (i % 15) * 12, y);
+        await sleep(16);
+      }
+      await p6.mouse.up();
+    }
+  }, 200);
+  record("ui.pane_divider_frame", frames, 4);
+  await p6.close();
+}
+if (flag("--pane-only")) {
+  await paneBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 if (flag("--remind-only")) {
   await remindBench();
   await browser.close();
@@ -163,8 +244,16 @@ if (flag("--remind-only")) {
   console.log(JSON.stringify(results.metrics, null, 2));
   process.exit(0);
 }
+
 if (flag("--sidebar-only")) {
-  // Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
+  await sidebarBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+
+// Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
 // (?attach=multi, t5-acc1: 7 messages, the first folded) -> the focused chip painted (focus ring,
 // Space keycap, a folded message expanded on the way). keydown -> post-paint (__pgKeyTimings).
 {
@@ -190,12 +279,6 @@ if (flag("--sidebar-only")) {
   await p6.close();
 }
 
-await sidebarBench();
-  await browser.close();
-  server.close();
-  console.log(JSON.stringify(results.metrics, null, 2));
-  process.exit(0);
-}
 
 await focusList();
 
@@ -795,6 +878,7 @@ await remindBench();
 }
 
 await sidebarBench();
+await paneBench();
 
 // Answer chips (docs/answer-chips.md §14), on the mock's fixtures (?chips=1: PO approval on top,
 // the three-ask group thread fourth). Digit keydown -> composer painted with the prepared body

@@ -871,3 +871,82 @@ test("Settings › AI › Answer chips by keyboard: ↓/↑ through the switches
   await untilFocusRow(app, (id) => id === "ai.chipsForget", "the cursor back on Forget everything learned");
   assert.equal((await app.state()).settingsSection, "AI");
 });
+
+// ── speed (docs/ai-speed-and-cost.md §2, §6.3) ─────────────────────────────
+
+test("⇧S on a conversation whose chips are stored and current: the row is there, nothing is requested", { query: Q, covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await openFixture(app);
+  const before = count(s.aiLog, "chips");
+  await app.press("shift+s");
+  await app.settle(300);
+  s = await cp(app);
+  assert.equal(s.state, "ready");
+  assert.equal(s.chips.length, 4);
+  assert.equal(count(s.aiLog, "chips"), before, "no chips request");
+});
+
+const STREAM = { chips: "stream" };
+const streaming = () => !!document.querySelector("[data-pg-chiprow][data-pg-chip-streaming]");
+
+test("Streamed chips (?chips=stream): they paint as they arrive; 3 before chip 3 is painted does nothing; once painted 3 works", { query: STREAM, covers: ["chips.pick3@chips"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "loading", "loading row");
+  // "Approve" waits for a chip that sets a condition ("Approve, cap at…"): both paint at once.
+  s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "first chips painted", 4000);
+  assert.ok(await app.eval(streaming), "the row says it is still streaming");
+  assert.deepEqual(s.chips.map((c) => c.label), ["Approve PO-4471", "Approve, cap at…"]);
+  // A chip that needs his fact asks before it drafts, even before its plan has arrived.
+  assert.equal(s.chips[1].marker, "?");
+  // 3 is not on screen yet: nothing anywhere.
+  s = await chipKeysInert(app, "chip 3 not painted", ["3"]);
+  assert.equal(s.chips.length < 3, true);
+  // The hand-off is never painted early (its recipient comes with the plan): chip 3 is the hold.
+  s = await cpUntil(app, (x) => x.chips.length >= 3, "chip 3 painted", 4000);
+  const painted = s.chips.slice(0, 3).map((c) => c.label);
+  assert.equal(painted[2], "Hold, need the GRN");
+  await app.press("3");
+  s = await cpUntil(app, (x) => x.composer?.title === "Reply", "3 opened the hold reply", 4000);
+  await app.press("mod+shift+backspace");
+  // The whole set lands: the painted chips keep their digits, the hand-off follows.
+  s = await cpUntil(app, (x) => !x.composer && x.state === "ready" && x.chips.length === 4, "the whole set", 6000);
+  assert.ok(!(await app.eval(streaming)), "done streaming");
+  assert.deepEqual(s.chips.slice(0, 3).map((c) => c.label), painted, "digits 1–3 as painted");
+  assert.equal(s.chips[3].label, "Ask Sita to release");
+});
+
+test("Streamed chips: 1 as soon as chip 1 is painted opens its composer at once", { query: STREAM, covers: ["chips.pick1@chips"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "chip 1 painted", 4000);
+  await app.press("1");
+  const s = await cpUntil(app, (x) => x.composer?.title === "Reply all", "Reply all opened", 4000);
+  assert.ok(s.picks >= 1, "a pick logged");
+  await cpUntil(app, (x) => (x.composer?.own ?? "").length > 0, "the draft streams in", 6000);
+});
+
+test("Streamed chips: ⇧S again while they stream sends nothing more (one request in total)", { query: STREAM }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "chip 1 painted", 4000);
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length === 4 && !x.composer, "the whole set", 6000);
+  await app.settle(200);
+  s = await cp(app);
+  assert.equal(count(s.aiLog, "chips"), 1, "one chips request");
+});
+
+test("Streamed chips: ⇧S while a background chips call runs joins it; its chips paint as they stream (one request in total)", { query: STREAM, covers: ["ai.summarize@thread"] }, async (app) => {
+  const open = await app.openThread();
+  const tid = open.thread.id;
+  // The automatic queue's call (ai.chips.auto) on this conversation, started behind the screen.
+  await app.eval((id) => window.__peregrineMock.chipsBackground(id), tid);
+  await app.settle(100);
+  await app.press("shift+s");
+  let s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length >= 1, "the joined call's chips painted", 4000);
+  assert.ok(await app.eval(streaming), "painted while it streams");
+  s = await cpUntil(app, (x) => x.state === "ready" && x.chips.length === 4 && !(x.composer), "the whole set", 6000);
+  await app.settle(200);
+  s = await cp(app);
+  assert.equal(count(s.aiLog, "chips"), 1, "one chips request: ⇧S joined the background call");
+});

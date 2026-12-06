@@ -1161,7 +1161,7 @@ if (typeof window !== "undefined") {
       const a = accounts.find((x) => x.id === t.row.accountId);
       // fromMe: the user wrote in it (a reminder there is "No reply · sent …", otherwise "Reminder").
       const me = new Set(accounts.map((x) => x.email.toLowerCase()));
-      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())) };
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, fromMe: t.senders.some((p) => me.has(p.email.toLowerCase())), unread: rowOf(t).unread };
     },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),

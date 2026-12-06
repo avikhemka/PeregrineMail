@@ -391,6 +391,14 @@ model). A prepared draft that is later picked is relabelled in the spend view as
 Effort: chips `Low`, draft `Medium`, verify `Low`, repair `Medium`. Temperature (OpenRouter):
 chips 0.3, draft 0.6, verify 0.0, repair 0.3.
 
+Thinking and `max_tokens` on the Claude API (docs/ai-speed-and-cost.md §3.2, 6 Dec 2026): chips
+and the judge run with thinking off only on a fast-tier model (Claude Haiku), and adaptive on any
+other (no live eval has measured them without it yet); chip drafts and repairs keep adaptive
+thinking. `max_tokens` is the stage's own budget when thinking is really off, else the budget
+plus 16,000 of room for thinking, capped by the model's limit. Under "Use recommended models"
+(`ai.modelPreset = "recommended"`) a job with no entry takes the preset's model first (chips and
+the judge: Haiku 5.5; chip drafts: Sonnet 5.5); the chain in the table applies otherwise.
+
 ### 5.4 Shared prefix and prompt caching
 
 Every reply-engine request is laid out as: system = `MAIL_CORE` (§7.1, byte-identical across
@@ -401,6 +409,13 @@ memory at the cache-read price: draft → repair, prepared draft → live redraf
 draft; chips → judge when both use the same model. Claude API: `cache_control` at both
 breakpoints (extend `anthropic::cache_user_prefix` to two offsets). OpenRouter: the same layout,
 passed through where the provider supports it. Cache reads appear in Spend as today.
+
+The chips call (docs/ai-speed-and-cost.md §3.3, 6 Dec 2026) keeps this layout only when chips and
+chip drafts use the same model (a pick or a prepared reply then reads the thread and memory
+writes back). On different models nothing would read those writes, so the chips call sends
+`MAIL_CORE` and its rules as two system blocks with one breakpoint on the second (the same bytes
+for every conversation, a cache read within five minutes of the last chips call), then the thread
+and memory without breakpoints and a one-line trailer restating the task.
 
 ---
 
@@ -621,6 +636,19 @@ Reply with one JSON object matching the schema and nothing else.
 Only `type`, `enum`, `required`, `additionalProperties: false` are used (portable across the
 Claude API `output_config.format` and OpenRouter `response_format`); every limit is enforced
 locally in §7.4.
+
+**Superseded on 6 Dec 2026 by the heads-first shape** (docs/ai-speed-and-cost.md §2.3,
+`prompts::CHIPS_SCHEMA`): `language`, `n_asks` (the count of open asks, written before the chips
+so the model counts first), `heads` (per chip: label, intent, p, mode, `needs_kind`), then
+`no_reply`, `asks`, and `plans` (per chip, same order: to, add_cc, drop_cc, answers, brief,
+needs, risk). `chips::parse` joins `heads[i]` with `plans[i]` into the chip below, and a reply
+in the shape below still parses. The heads are read as the reply streams (`chips::stream`) and
+painted one by one (`ai:chip`), under the rules of §2.3 there: nothing on a risk-flagged thread;
+an agreeing head waits for one that holds back; a head that needs a fact asks a local question
+until its plan arrives; a painted chip keeps its digit (a dropped approving chip's slot takes
+another chip or a local hold chip). The stored set keeps the validated order.
+
+The shape before:
 
 ```json
 {

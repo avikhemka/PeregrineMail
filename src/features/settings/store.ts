@@ -8,7 +8,7 @@ import { keymap } from "../../lib/keys";
 import { errorText, settingsApi } from "./api";
 import { applyOverrides, knownOverrides } from "./keymapEdit";
 import { DEFAULTS, validateSetting, type SettingKey, type SettingsSnapshot, type SettingsValues } from "./schema";
-import { applySidebarCollapsed, isSidebarCollapsed } from "./layout";
+import { applyReadingPane, applySidebarCollapsed, cachedReadingPane, isSidebarCollapsed } from "./layout";
 import { applyTheme } from "./theme";
 
 interface State {
@@ -33,6 +33,7 @@ function emit(next: State) {
 function applyOwned(v: SettingsValues) {
   applyTheme(v["appearance.theme"]);
   applySidebarCollapsed(v["layout.sidebarCollapsed"]);
+  applyReadingPane(v["layout.readingPane"]);
   applyOverrides(keymap, knownOverrides(keymap.definitions(), v["keys.bindings"]));
 }
 
@@ -63,7 +64,7 @@ export function loadSettings(): Promise<void> {
       loadFailed = true;
       // Defaults stay in force; the panel shows the problem. The sidebar keeps the layout that
       // was painted from the cache (main.tsx), so the store and the screen agree.
-      const values = { ...state.values, "layout.sidebarCollapsed": isSidebarCollapsed() };
+      const values = { ...state.values, "layout.sidebarCollapsed": isSidebarCollapsed(), "layout.readingPane": cachedReadingPane() ? ("right" as const) : ("off" as const) };
       emit({ ...state, values, loaded: true, warnings: [`Couldn’t load settings: ${errorText(e)}`] });
     });
   return loading;
@@ -138,4 +139,15 @@ export function toggleSidebar(): Promise<SetResult> {
 /** What the screen shows: the setting once loaded, before that the layout painted from the cache. */
 export function sidebarCollapsedNow(s: State = state): boolean {
   return s.loaded ? s.values["layout.sidebarCollapsed"] : isSidebarCollapsed();
+}
+
+/** The reading pane setting as the screen shows it: once loaded the setting, before that the
+ *  layout cached from the last run (docs/reading-pane.md §9). */
+export function readingPaneNow(s: State = state): boolean {
+  return s.loaded ? s.values["layout.readingPane"] === "right" : cachedReadingPane();
+}
+
+/** ⌘⇧\ / palette / View › Reading Pane: the reading pane on or off. */
+export function toggleReadingPane(): Promise<SetResult> {
+  return setSetting("layout.readingPane", readingPaneNow() ? "off" : "right");
 }

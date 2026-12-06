@@ -389,7 +389,13 @@ export interface AiProviderStatus {
   jobModels?: Partial<Record<AiJob, string>>;
   /** Jobs whose chosen model the provider no longer offers: they use the default model. */
   staleJobs?: AiJob[];
+  /** The recommended model of each job here (docs/ai-speed-and-cost.md §6); empty when the
+   *  provider offers none of them. Absent from an older backend. */
+  recommended?: Partial<Record<AiJob, string>>;
 }
+
+/** `ai.modelPreset`: "recommended" fills every job without its own choice from the table. */
+export type AiModelPreset = "recommended" | "custom";
 
 /** What an AI request is for: the per-job model setting's keys and the spend log's kinds. */
 export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category" | "translate" | "chips" | "reply-draft" | "verify";
@@ -407,6 +413,8 @@ export interface AiStatus {
   styleProfiles?: Record<string, boolean>;
   /** Answer chips (docs/answer-chips.md §3.8); absent from a backend before 0.3.0 (= defaults). */
   chips?: AiChipsSettings;
+  /** Absent from an older backend = custom. */
+  modelPreset?: AiModelPreset;
 }
 
 /** USD per token, decimal strings. "" = unknown (Claude API models outside the built-in list). */
@@ -440,6 +448,8 @@ export interface AiSettingsInput {
   jobModels?: Partial<Record<AiJob, string>> | null;
   /** Answer chips switches to change (§3.8). */
   chips?: Partial<AiChipsSettings> | null;
+  /** Turn the recommended models on or off (ai-speed §6). */
+  modelPreset?: AiModelPreset | null;
 }
 
 /** ai_key_set result. A rejected Claude API key fails the command (invalid-key) instead. */
@@ -664,6 +674,9 @@ export interface AiReplyEvent {
 
 /** `ai:chips` */
 export interface AiChipsEvent { requestId: string | null; threadId: string; chips: AiChipSet }
+/** `ai:chip`: one more chip painted while the chips reply streams (docs/ai-speed-and-cost.md
+ *  §2.3). `chips` is the set so far (heads only, in their final slots); `index` the newest. */
+export interface AiChipHeadEvent { requestId: string; threadId: string; index: number; chips: AiChipSet }
 /** `ai:verify` */
 export interface AiVerifyEvent {
   requestId: string;
@@ -1414,6 +1427,8 @@ export const api = {
     (await backend()).listen<AiAutoEvent>("ai:auto", cb),
   onAiChips: async (cb: (e: AiChipsEvent) => void) =>
     (await backend()).listen<AiChipsEvent>("ai:chips", cb),
+  onAiChip: async (cb: (e: AiChipHeadEvent) => void) =>
+    (await backend()).listen<AiChipHeadEvent>("ai:chip", cb),
   onAiVerify: async (cb: (e: AiVerifyEvent) => void) =>
     (await backend()).listen<AiVerifyEvent>("ai:verify", cb),
 
