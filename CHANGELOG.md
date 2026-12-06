@@ -5,23 +5,23 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
-## Unreleased
+## 0.2.21 — 6 Dec 2026
 
 ### New
-- One click sets a good model for each AI job: Settings › AI › Per job › Use recommended models. A fast model does summaries, chips and checks, and a strong model does the writing. Press `Z` right away, or Undo, to put your own choices back. It is also in the command palette as "Use recommended AI models". New setups start with it. "Use my default model" next to it, or choosing a Model, turns it off again.
+- One click sets a good model for each AI job: Settings › AI › Per job › Use recommended models. A fast model does summaries, chips and checks, and a strong model does the writing. Press `Z` right away, or Undo, to put your own choices back. It is also in the command palette as "Use recommended AI models". New setups start with it. "Use my default model" next to it, or choosing a Model, turns it off again. (#33)
 
 ### Improved
-- Answer chips appear as they arrive instead of all at once at the end, and you can press a chip's number as soon as it shows. A chip that agrees or approves waits until one that holds back or sets a condition is there too. This is the streaming part only: chips are still asked for when you press `⇧S`, so on the strong model the first chip takes a second or two. With "Use recommended models" chips run on the fast model and come sooner.
-- `⇧S` on a conversation whose answer chips are already there no longer asks for them again, and pressing it while they are being prepared, even by the background pass, joins that request instead of starting a second one.
-- Automatic one-line summaries read the newest messages in full and older ones in brief, so they cost less on long conversations. A long newest mail keeps its start and its end, and an earlier question still waiting for you is kept, in full when there is room and as a one-line note when not.
-- Ask your inbox reads at most 16,000 tokens of mail, which about halves its cost.
+- Answer chips appear as they arrive instead of all at once at the end, and you can press a chip's number as soon as it shows. A chip that agrees or approves waits until one that holds back or sets a condition is there too. This is the streaming part only: chips are still asked for when you press `⇧S`, so on the strong model the first chip takes a second or two. With "Use recommended models" chips run on the fast model and come sooner. (#33)
+- `⇧S` on a conversation whose answer chips are already there no longer asks for them again, and pressing it while they are being prepared, even by the background pass, joins that request instead of starting a second one. (#33)
+- Automatic one-line summaries read the newest messages in full and older ones in brief, so they cost less on long conversations. A long newest mail keeps its start and its end, and an earlier question still waiting for you is kept, in full when there is room and as a one-line note when not. (#33)
+- Ask your inbox reads at most 16,000 tokens of mail, which about halves its cost. (#33)
 
 ### Fixed
-- Short AI jobs (automatic summaries, categories, translation, edits) no longer spend time and tokens on hidden reasoning on the Claude API, where the model allows it; answer chips and the reply check do the same on the fast model only. Each job now has its own length limit on the Claude API, with room to think for the jobs that do.
-- Size estimates for what is sent to AI count links, numbers and Devanagari more closely, so mail full of them no longer sends far more than the limit says. They are still estimates; OpenRouter requests are unchanged.
+- Short AI jobs (automatic summaries, categories, translation, edits) no longer spend time and tokens on hidden reasoning on the Claude API, where the model allows it; answer chips and the reply check do the same on the fast model only. Each job now has its own length limit on the Claude API, with room to think for the jobs that do. (#33)
+- Size estimates for what is sent to AI count links, numbers and Devanagari more closely, so mail full of them no longer sends far more than the limit says. They are still estimates; OpenRouter requests are unchanged. (#33)
 
 ### Under the hood
-- The answer chips reply now gives its language and the chips first and is read as it streams; the fixed chip rules are cached across conversations when chips and chip drafts use different models.
+- The answer chips reply now gives its language and the chips first and is read as it streams; the fixed chip rules are cached across conversations when chips and chip drafts use different models. (#33)
 
 ## 0.2.20 — 6 Dec 2026
 
