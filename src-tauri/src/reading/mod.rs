@@ -17,6 +17,7 @@ pub mod images;
 pub mod invite;
 pub mod net;
 pub mod notify;
+pub mod quicklook;
 pub mod trust;
 pub mod unsub;
 #[cfg(test)]
@@ -62,6 +63,8 @@ pub const KEY_SNIPPETS: &str = "compose.snippets";
 pub const EVENT_FILE_PROGRESS: &str = "file:progress";
 /// Settings → General → "Save attachments to" (null: Downloads).
 pub const KEY_SAVE_FOLDER: &str = "attachments.saveFolder";
+/// Settings → General → "Preview attachments in Quick Look" (default on; off: open in the app).
+pub const KEY_QUICK_LOOK: &str = "attachments.quickLook";
 
 /// The save folder setting as a path: `~`, `~/…` or absolute. Anything else (a relative path
 /// from a hand-edited settings.json) is ignored, so saves go to Downloads.
@@ -81,6 +84,10 @@ pub fn folder_path(s: &str) -> Option<PathBuf> {
 /// Where the read-only, quarantined copies for preview and open live (§3.4).
 pub fn attachment_cache_root(app: &AppHandle) -> PathBuf {
     use tauri::Manager;
+    // A dev / fixture home (PEREGRINE_HOME) keeps its copies with it, off the real app's cache.
+    if let Some(home) = std::env::var_os("PEREGRINE_HOME") {
+        return PathBuf::from(home).join("cache").join("Attachments");
+    }
     app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("Peregrine")).join("Attachments")
 }
 
@@ -175,10 +182,10 @@ pub struct Reading {
     /// Accounts that reached `idle` since launch (first sync done).
     ready: Mutex<HashSet<String>>,
     seen: Mutex<HashSet<String>>,
-    /// Running `qlmanage -p` (current item key, child).
-    quicklook: Mutex<Option<(String, std::process::Child)>>,
+    /// The item key the Quick Look panel shows (§3.1), kept by the panel's own events.
+    quicklook: Arc<Mutex<Option<String>>>,
     /// The token of the preview being prepared (§3.1); None once closed.
-    preview_token: Mutex<Option<String>>,
+    preview_token: Arc<Mutex<Option<String>>>,
     /// Files being fetched (one waiter per file).
     inflight: Mutex<HashSet<String>>,
     /// READ-7: parsed invitation per calendar file id.
@@ -241,8 +248,8 @@ impl Reading {
             started_at: crate::appdb::now_unix(),
             ready: Mutex::new(HashSet::new()),
             seen: Mutex::new(HashSet::new()),
-            quicklook: Mutex::new(None),
-            preview_token: Mutex::new(None),
+            quicklook: Arc::new(Mutex::new(None)),
+            preview_token: Arc::new(Mutex::new(None)),
             inflight: Mutex::new(HashSet::new()),
             invites: invite::Cache::default(),
             mute_lock: Mutex::new(()),
@@ -783,38 +790,46 @@ impl Reading {
         tauri_plugin_opener::reveal_item_in_dir(&p).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    /// Quick Look over a set of files (§3.1), opened at `index`. Calling it again for the file
-    /// that is showing closes the preview. Waits only for the current file's download; other
-    /// files not on disk yet are left out of this preview. `token` ties a waiting preview to
-    /// the conversation that asked: `preview_close` (or a newer call) drops it, so nothing pops
-    /// up after the owner moved on. Returns whether a preview is now showing.
+    /// Quick Look over a set of files (§3.1), opened at `index`, in the system panel inside the
+    /// app. Calling it again for the file that is showing closes the preview. Waits only for the
+    /// current file's download; other files not on disk yet are left out of this preview (and
+    /// asked for). `token` ties a waiting preview to the conversation that asked:
+    /// `preview_close` (or a newer call) drops it, so nothing pops up after the owner moved on.
+    /// Returns whether a preview is now showing. Audio and video, every file when the owner turned
+    /// the panel off (`attachments.quickLook`), and any file the panel can't show open in their
+    /// own app instead (false).
     pub async fn preview(&self, items: Vec<PreviewSource>, index: usize, token: String) -> Result<bool> {
         let Some(cur) = items.get(index).cloned() else { bail!("nothing to preview") };
-        {
-            let mut q = self.quicklook.lock();
-            if let Some((id, mut child)) = q.take() {
-                let running = matches!(child.try_wait(), Ok(None));
-                let _ = child.kill();
-                let _ = child.wait();
-                if running && id == cur.key() {
-                    *self.preview_token.lock() = None;
-                    return Ok(false);
-                }
-            }
+        if self.quicklook.lock().as_deref() == Some(cur.key().as_str()) {
+            self.preview_close();
+            return Ok(false);
         }
         *self.preview_token.lock() = Some(token.clone());
-        // The current file first (downloading if needed), then every other one already local.
+        // The current file (downloading if needed), then every other one already local.
         let first = self.preview_path(&cur, true).await?;
-        let mut paths = vec![first];
-        let n = items.len();
-        // Quick Look opens on its first path, so the set starts at the current file and wraps.
+        let media_ok = cfg!(all(target_os = "macos", debug_assertions)) && Self::selftest_allows_media();
+        if !self.quick_look_enabled() || (!media_ok && quicklook::plays_media(&first)) {
+            if self.preview_token.lock().as_deref() != Some(token.as_str()) {
+                return Ok(false); // cancelled while downloading
+            }
+            self.close_panel();
+            Self::open_in_app(&first)?;
+            return Ok(false);
+        }
+        let mut entries: Vec<(String, Option<PathBuf>)> = Vec::with_capacity(items.len());
         let mut missing: Vec<(String, String)> = Vec::new();
-        for k in 1..n {
-            let it = &items[(index + k) % n];
+        for (k, it) in items.iter().enumerate() {
+            if k == index {
+                entries.push((it.key(), Some(first.clone())));
+                continue;
+            }
             match self.preview_path(it, false).await {
-                Ok(p) => paths.push(p),
+                // Audio and video stay out of the set (stepping skips them).
+                Ok(p) if !media_ok && quicklook::plays_media(&p) => entries.push((it.key(), None)),
+                Ok(p) => entries.push((it.key(), Some(p))),
                 // Not downloaded yet: ask for it, so it is in the next preview.
                 Err(_) => {
+                    entries.push((it.key(), None));
                     if let PreviewSource::File { id } = it
                         && let Ok(info) = self.file_info(id)
                     {
@@ -831,36 +846,119 @@ impl Reading {
         if self.preview_token.lock().as_deref() != Some(token.as_str()) {
             return Ok(false); // cancelled while downloading
         }
-        // `qlmanage` launched from the app crashes on macOS 27 for images (MediaAnalysis), PDFs and
-        // media (Movie.qldisplay / AVKit): open the file in its own app until the in-process
-        // Quick Look panel replaces it.
-        if !cfg!(target_os = "macos") || !QLMANAGE_ENABLED {
-            tauri_plugin_opener::open_path(&paths[0], None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
-            return Ok(false);
+        let set = quicklook::PanelSet::build(entries, index).context("nothing to preview")?;
+        match self.show_panel(set, token).await {
+            Ok(showing) => Ok(showing),
+            Err(e) => {
+                log::warn!("reading: Quick Look panel not shown ({e}); opening the file instead");
+                Self::open_in_app(&first)?;
+                Ok(false)
+            }
         }
-        // `qlmanage -p` with every path: its own ← / → step through them ("n of m").
-        let child = std::process::Command::new("/usr/bin/qlmanage")
-            .arg("-p")
-            .args(&paths)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("Quick Look is not available")?;
-        *self.quicklook.lock() = Some((cur.key(), child));
-        Ok(true)
     }
 
-    /// Resolve one preview item to a local path. `wait`: download it if needed (the current
-    /// item); otherwise only a file already on disk.
+    /// Settings → General → "Preview attachments in Quick Look" (`attachments.quickLook`,
+    /// default on). Off: Space opens attachments in their own app.
+    fn quick_look_enabled(&self) -> bool {
+        cfg!(target_os = "macos") && self.get::<bool>(KEY_QUICK_LOOK).unwrap_or(true)
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    fn selftest_allows_media() -> bool {
+        quicklook::selftest::active() && quicklook::selftest::allow_media()
+    }
+
+    #[cfg(not(all(target_os = "macos", debug_assertions)))]
+    fn selftest_allows_media() -> bool {
+        false
+    }
+
+    /// Open a cached copy in its own app (the preview's fallback).
+    fn open_in_app(p: &Path) -> Result<()> {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if quicklook::selftest::active() {
+            quicklook::selftest::would_open(p);
+            return Ok(());
+        }
+        tauri_plugin_opener::open_path(p, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Put `set` in the Quick Look panel (main thread) for the main window and wait until it is
+    /// up. False: the preview was closed or replaced before it reached the main thread.
+    #[cfg(target_os = "macos")]
+    async fn show_panel(&self, set: quicklook::PanelSet, token: String) -> Result<bool, String> {
+        use tauri::Manager;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let showing = self.quicklook.clone();
+        let tokens = self.preview_token.clone();
+        let app = self.app.clone();
+        let key = set.current_key().to_string();
+        let started = Instant::now();
+        self.app
+            .run_on_main_thread(move || {
+                // A close (or a newer preview) that came in while this waited for the main thread.
+                if tokens.lock().as_deref() != Some(token.as_str()) {
+                    let _ = tx.send(Ok(false));
+                    return;
+                }
+                let window = match app.get_webview_window(crate::native::window::MAIN_WINDOW).map(|w| w.ns_window()) {
+                    Some(Ok(w)) => w,
+                    Some(Err(e)) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        return;
+                    }
+                    None => {
+                        let _ = tx.send(Err("no main window".into()));
+                        return;
+                    }
+                };
+                let mirror = showing.clone();
+                let r = quicklook::show(set, window, move |ev| match ev {
+                    quicklook::PanelEvent::Current(key) => {
+                        log::debug!("reading: Quick Look current {key}");
+                        *mirror.lock() = Some(key.clone());
+                        let _ = app.emit("preview:current", serde_json::json!({ "key": key }));
+                    }
+                    quicklook::PanelEvent::Closed(key) => {
+                        log::debug!("reading: Quick Look closed {key}");
+                        *mirror.lock() = None;
+                        let _ = app.emit("preview:closed", serde_json::json!({ "key": key }));
+                    }
+                });
+                if r.is_ok() {
+                    *showing.lock() = Some(key);
+                }
+                let _ = tx.send(r.map(|()| true));
+            })
+            .map_err(|e| e.to_string())?;
+        let r = rx.await.unwrap_or_else(|_| Err("the main thread dropped the preview".to_string()));
+        if r.is_err() {
+            // Whatever was showing is gone (show reports a replaced set closed): never leave a
+            // stale key that would turn the next Space into a close.
+            *self.quicklook.lock() = None;
+        }
+        log::debug!("reading: Quick Look panel up in {:?}", started.elapsed());
+        r
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn show_panel(&self, _set: quicklook::PanelSet, _token: String) -> Result<bool, String> {
+        Err("Quick Look is macOS only".into())
+    }
+
+    /// Resolve one preview item to its read-only, quarantined cache copy (§3.4), never the
+    /// engine's file. `wait`: download it if needed (the current item); otherwise only a file
+    /// already on disk.
     async fn preview_path(&self, it: &PreviewSource, wait: bool) -> Result<PathBuf> {
         match it {
-            PreviewSource::Path { path, .. } => {
+            PreviewSource::Path { key, path } => {
                 let p = PathBuf::from(path);
                 if !p.starts_with(&self.files_root) || !p.is_file() {
                     bail!("the attachment is not on disk");
                 }
-                Ok(p)
+                let info = draft_file_info(key, &p)?;
+                let root = self.cache_root();
+                tokio::task::spawn_blocking(move || export::materialize(&root, &info, &p)).await?
             }
             PreviewSource::File { id } => {
                 if wait {
@@ -877,12 +975,34 @@ impl Reading {
         }
     }
 
-    /// Close Quick Look, and drop a preview still waiting on a download.
+    /// Close Quick Look, and drop a preview still waiting on a download (or on the main
+    /// thread). Safe to call when nothing is showing.
     pub fn preview_close(&self) {
         *self.preview_token.lock() = None;
-        if let Some((_, mut child)) = self.quicklook.lock().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        *self.quicklook.lock() = None;
+        self.close_panel();
+    }
+
+    /// Close the panel if it shows our files (main thread; a no-op otherwise).
+    fn close_panel(&self) {
+        #[cfg(target_os = "macos")]
+        if let Err(e) = self.app.run_on_main_thread(quicklook::close) {
+            log::warn!("reading: Quick Look not closed: {e}");
+        }
+    }
+
+    /// Load Quick Look and make its panel a few seconds after launch, on an idle main-thread
+    /// turn, so the first Space does not pay for it.
+    pub fn prewarm_quicklook(self: &Arc<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if me.quick_look_enabled() {
+                    let _ = me.app.run_on_main_thread(quicklook::prewarm);
+                }
+            });
         }
     }
 
@@ -1099,5 +1219,47 @@ fn archive_thread(db: &Db, engine: &Supervisor, aid: &str, thread_id: &str) {
     }
 }
 
-/// `qlmanage -p` from the app crashes on macOS 27 (owner's crash reports, 6 Dec 2026): off.
-const QLMANAGE_ENABLED: bool = false;
+/// A cache identity for a draft attachment (`draft/attachment` key): a hash of the whole key
+/// (so two keys never share a copy) and the file's own name.
+fn draft_file_info(key: &str, path: &Path) -> Result<files::FileInfo> {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    let id: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let filename = path.file_name().context("bad attachment path")?.to_string_lossy().into_owned();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    Ok(files::FileInfo {
+        id: format!("draft_{id}"),
+        account_id: String::new(),
+        message_id: String::new(),
+        filename,
+        local_filename: None,
+        size,
+        content_type: String::new(),
+    })
+}
+
+#[cfg(test)]
+mod draft_preview_tests {
+    use super::*;
+
+    #[test]
+    fn draft_copy_identity_is_a_plain_id_with_the_files_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Q3 report.xlsx");
+        std::fs::write(&p, b"12345").unwrap();
+        let info = draft_file_info("d1/../a:b", &p).unwrap();
+        assert!(info.id.starts_with("draft_") && info.id.len() == 6 + 32, "{}", info.id);
+        assert!(info.id[6..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        // Keys that would sanitise alike never share a copy.
+        for (a, b) in [("d1/a:b", "d1/a_b"), ("D1/a", "d1/a"), ("d1/a.b", "d1/a_b")] {
+            assert_ne!(draft_file_info(a, &p).unwrap().id, draft_file_info(b, &p).unwrap().id, "{a} vs {b}");
+        }
+        assert_eq!(info.filename, "Q3 report.xlsx");
+        assert_eq!(info.size, 5);
+        // The copy lands under the cache, never next to the draft's own file.
+        let cache = dir.path().join("cache");
+        let copy = export::materialize(&cache, &info, &p).unwrap();
+        assert!(copy.starts_with(&cache));
+        assert_eq!(copy.file_name().unwrap(), "Q3 report.xlsx");
+    }
+}

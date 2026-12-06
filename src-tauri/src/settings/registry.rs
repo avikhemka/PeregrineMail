@@ -282,6 +282,7 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef { key: "remind.autoDays", doc: "Default reminders wait this many days.", default: || json!(3), validate: |v| int_range(v, 1, 7, "days") },
     KeyDef { key: "remind.weekdaysOnly", doc: "A default reminder due on Saturday or Sunday moves to Monday.", default: || json!(true), validate: boolean },
     KeyDef { key: "attachments.saveFolder", doc: "Folder ⌘S and ⇧⌘S save attachments into; null = Downloads.", default: || Value::Null, validate: folder },
+    KeyDef { key: "attachments.quickLook", doc: "Space previews attachments in Quick Look inside Peregrine; off opens them in their own app. Audio and video always open in their own app.", default: || json!(true), validate: boolean },
     KeyDef { key: "focus.order", doc: "Focus mode's order: smart (what needs you first, then today's and this week's mail, then the backlog month by month), newest or oldest first.", default: || json!("smart"), validate: |v| one_of(v, &["smart", "newest", "oldest"]) },
     KeyDef { key: "delight.level", doc: "Progress and celebration: full, quiet (no motion, no messages) or off (nothing shown or recorded beyond navigation).", default: || json!("full"), validate: |v| one_of(v, &["full", "quiet", "off"]) },
     KeyDef { key: "delight.baseline", doc: "Time bought back compares with: the mouse in a typical web mail client, keyboard shortcuts, or no estimate.", default: || json!("mouse"), validate: |v| one_of(v, &["mouse", "shortcuts", "none"]) },

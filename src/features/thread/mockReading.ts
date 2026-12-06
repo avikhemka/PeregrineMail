@@ -43,6 +43,8 @@ declare global {
 }
 
 /** Types Open asks about first (a short mirror of reading/export.rs). */
+/** Audio and video open in their app, never in the panel (quicklook.rs `plays_media`). */
+const MEDIA = /\.(mp4|m4v|mov|qt|avi|mkv|webm|mpe?g|3gp|wmv|mp3|m4a|aac|wav|aiff?|caf|flac|ogg|opus)$/i;
 const PROGRAM = /\.(app|command|terminal|tool|sh|scpt|applescript|workflow|pkg|mpkg|dmg|jar|exe|bat|html?|svg|webloc|inetloc)$/i;
 
 /** Automated senders never count as "frequent" in the mock (nobody writes to digest@). */
@@ -320,7 +322,15 @@ export function installReadingMock(d: Deps): void {
     const cur = list[i];
     if (cur?.kind === "file") await ensure(cur.id);
     if (previewToken !== String(token)) return false;
-    panel = { keys, index: i };
+    // Like the app: the panel off (attachments.quickLook), or audio / video, opens in its app.
+    if (!settingsMock.value("attachments.quickLook") || MEDIA.test(fileName(keys[i]))) {
+      if (panel) close();
+      if (typeof window !== "undefined" && cur?.kind === "file") (window.__pgMockOpened ??= []).push(cur.id);
+      return false;
+    }
+    // Audio and video stay out of the set (stepping skips them).
+    const shown = keys.filter((k, j) => j === i || !MEDIA.test(fileName(k)));
+    panel = { keys: shown, index: shown.indexOf(keys[i]) };
     draw();
     return true;
   });

@@ -221,6 +221,9 @@ pub fn run() {
             );
             reading.listen(app.handle());
             reading.sweep_cache();
+            reading.prewarm_quicklook();
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            reading::quicklook::selftest::run(&reading);
             let trust = reading.clone();
             app.manage(reading);
             let wf_wake = workflow.clone();
@@ -437,6 +440,9 @@ pub fn run() {
 
     app.run(|handle, event| match event {
         RunEvent::Exit => {
+            // The Quick Look panel lets go of us before the main thread's state is torn down.
+            #[cfg(target_os = "macos")]
+            reading::quicklook::shutdown();
             if let Some(state) = handle.try_state::<AppState>() {
                 state.engine.shutdown();
             }

@@ -2974,9 +2974,9 @@ missing file makes it refetch the body and rewrite the files; re-sent every 20 s
 the foreground worker exists), polls for `files/<id[0:2]>/<id[2:4]>/<id>/<name>` (90 s
 timeout) and emits `file:progress`. Paths are built from the File row (`localFilename` or the
 engine's `filenameOnDisk` replacement), with `.`/`..`/separators neutralised. Open = default app
-(`tauri-plugin-opener::open_path`); Save = copy (Save dialog); **Quick Look = `/usr/bin/qlmanage -p
-<file>`** (v1: a separate Quick Look window, closed by Space again — the child is killed — or its
-own close button; QLPreviewPanel in-process would need an Objective-C helper). Inline images:
+(`tauri-plugin-opener::open_path`); Save = copy (Save dialog); **Quick Look = the in-process
+`QLPreviewPanel`** (`reading/quicklook.rs`, docs/attachments.md §3.1; v1 used `/usr/bin/qlmanage -p`,
+which crashes on macOS 27 when launched from the app). Inline images:
 `img[data-pg-cid]` → `file_data_url` (raster ≤ 10 MB) → `data:` URL, same path as remote images.
 Inline images referenced by the body are not repeated in the attachment list. UI: chip click =
 open; hover/focus reveals Quick Look and Save; Space = Quick Look of the focused chip, else the

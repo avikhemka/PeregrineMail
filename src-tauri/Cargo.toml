@@ -1,6 +1,6 @@
 [package]
 name = "peregrine"
-version = "0.3.1"
+version = "0.3.2"
 description = "Peregrine mail client"
 authors = ["Abhinav Khemka"]
 edition = "2024"
@@ -69,5 +69,5 @@ tauri = { version = "2", features = ["tray-icon", "image-png", "test"] }
 core-foundation = "0.10"
 mac-notification-sys = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSNotification", "NSObject", "NSString", "NSThread", "NSUserNotification"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSNotification", "NSObject", "NSString", "NSThread", "NSURL", "NSUserNotification"] }

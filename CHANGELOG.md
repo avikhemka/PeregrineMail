@@ -5,6 +5,11 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## 0.3.2 — 6 Dec 2026
+
+### Improved
+- `Space` on an attachment opens it in Quick Look inside Peregrine again, the same preview Finder uses. Use `←` and `→` in the preview to step through the conversation's attachments, with the attachment you're on following along, and `Space` or `Esc` to close it. Videos and audio open in their own app, as they did in 0.3.1. If the preview ever misbehaves, turn off "Preview attachments in Quick Look" in Settings → General and `Space` opens every attachment in its own app. (#36)
+
 ## 0.3.1 — 6 Dec 2026
 
 ### Fixed

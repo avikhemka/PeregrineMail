@@ -38,7 +38,7 @@ file index (§3.10). "Not now" items are listed in §3.11 with the reason.
 | 4 | Attachments open with no quarantine flag, with no check for programs, from the engine's own copy | Security: a mailed `.command` runs with no Gatekeeper prompt. Data: an edited Excel file is saved into the hidden mail store, later forwards send the edited file | `reading/mod.rs:577-580` | P1 |
 | 5 | `F` drops attachments that sit on earlier messages, silently | The invoice-then-approval thread forwards with nothing | `compose/mod.rs:815` | P1 |
 | 6 | Space can't page down in any conversation with an attachment | Space-to-read is gone in half the mail | `ThreadView.tsx:363-391` | P1 |
-| 7 | Quick Look is `qlmanage -p`, one file, a separate debug process | Slow to start, takes focus, can't step through files, no bench | `reading/mod.rs:615-640` | P1 |
+| 7 | Quick Look was `qlmanage -p`, one file, a separate debug process (now the in-process panel) | Slow to start, takes focus, can't step through files, no bench | `reading/mod.rs:615-640` | P1 |
 | 8 | No Save all, no save or open key, save needs a dialog per file, no "Show in Finder" | Every invoice costs mouse work | `ReadingParts.tsx:300-339` | P1 |
 | 9 | No feedback when Space waits on a download; it can pop up after you left the conversation; offline it spins 90 s | Looks broken | `ThreadView.tsx:381`, `reading/mod.rs:548` | P1 |
 | 10 | Body images of a forwarded message are stripped from the quote but still sent unreferenced | Recipients get stray `image001.png` or lose the screenshot | `quote.rs:24,49`, `attach.rs` | P1 |
@@ -74,22 +74,72 @@ Use the system `QLPreviewPanel` inside the Peregrine process. Do not build a vie
 - **Navigation for free.** Given several items, the panel steps through them with `←` `→`, shows
   "2 of 5", and has an index-sheet view. That is the switch-between-attachments the owner asked for.
 
-Rust: `src-tauri/src/reading/preview.rs`, macOS only, on the main thread.
+Rust: `src-tauri/src/reading/quicklook.rs`, macOS only, on the main thread (built 6 Dec 2026,
+branch `native-quicklook`; `qlmanage` is gone: launched from the app it crashed on macOS 27, every
+report in `Movie.qldisplay` / AVKit `-[AVPlayerItem setHighlightedTimeRanges:]`).
 
-- Add `objc2-quick-look-ui` (the `objc2` family is already a dependency) with `QLPreviewPanel`,
-  `QLPreviewItem`.
-- A `define_class!` controller implements `QLPreviewPanelDataSource` (count, item at index: file URL
-  plus the display name) and `QLPreviewPanelDelegate`, and is put in the main window's responder
-  chain so `acceptsPreviewPanelControl:` / `beginPreviewPanelControl:` hand it the panel.
-- It observes `currentPreviewItemIndex` and emits `preview:current { fileId }`; on close it emits
-  `preview:closed { fileId }`.
-- While the panel is key it handles its own keys: `←` `→` step, `Space` and `Esc` close. Peregrine's
-  shortcuts don't fire while it is key. On close the main window is key again.
-- Fallback for one release: `PEREGRINE_QL=qlmanage` keeps the old path, now passing every path of
-  the set. Non-mac builds keep "open".
-- To verify first, as a half-day spike in the real app: the panel takes control from a Tauri
-  (tao/wry) window through the responder chain; if it doesn't, set `dataSource`/`delegate` on the
-  shared panel directly (works, logs a warning).
+- No extra crate: QuickLookUI is loaded with `dlopen` and `QLPreviewPanel` is driven with `objc2`
+  `msg_send!`. The panel is made on an idle main-thread turn 3 s after launch (`prewarm`), so the
+  first Space does not pay for it. If the framework or the panel is missing, `show` fails and
+  `Reading::preview` opens the file in its app instead (the guard).
+- **Where previews run.** The panel draws in Quick Look's own service process,
+  `QuickLookUIService`: with the panel up on macOS 27, `lsof` shows `Image`, `PDFKit`, `Music` and
+  `Movie.qldisplay` mapped in the service and no `.qldisplay` in Peregrine (`vmmap` agrees). A
+  display bundle that throws kills that service, not Peregrine.
+- **Audio and video open in their own app** (`plays_media`: an extension list plus the system's
+  `public.audiovisual-content` type), and are left out of the panel's set, because the panel
+  preloads the neighbours of the current item (`Movie.qldisplay` loaded in the service while a
+  JPEG next to the clip was showing). It is the bundle that threw in every `qlmanage` crash.
+- **Kill switch**: Settings → General → "Preview attachments in Quick Look"
+  (`attachments.quickLook`, default on). Off: Space opens every attachment in its own app, as
+  0.3.1 did.
+- One long-lived `define_class!` object, `PeregrineQuickLookController`, is the panel's data
+  source (count, `NSURL` of each cached copy) and delegate (`previewPanel:handleEvent:`: Space and
+  Esc close, `←` `→` step with wrap when there is more than one item, otherwise the panel keeps
+  them; `windowWillClose:`). It observes `currentPreviewItemIndex` (KVO) and reports moves as
+  `preview:current { key }`, so the panel's own title-bar arrows and swipes are followed too (the
+  self-test moves only the panel's index and sees the follow); the previous set's position is
+  ignored until the panel is on the asked-for item (re-asserted on the next run-loop turn).
+  `preview:closed { key }` fires once per preview. The controller is never deallocated (one
+  leaked retain), since the panel holds it unretained.
+- Controller rules: `acceptsPreviewPanelControl:` / `beginPreviewPanelControl:` /
+  `endPreviewPanelControl:` are added (`class_addMethod`, never replacing) to `TaoWindow` only.
+  The window comes from Tauri (`get_webview_window("main").ns_window()`), never from "whatever
+  is key", and any other class (after skipping the KVO subclass) is refused, so an alert, a save
+  panel or the panel itself is never taught them. They accept only while a set is showing; begin
+  hands over the controller. End detaches it, reports closed and, when AppKit ended control
+  without the panel closing (the main window hid or closed, another window became key), orders
+  the panel out on the next turn unless a new preview took it. If no responder takes the panel
+  (no key or main window: the app is not active), the data source and delegate are set directly,
+  and every close detaches them again.
+- Focus: our own close (Space, Esc, the toggle, `file_preview_close`) makes the main window key
+  again; a close AppKit started (the panel's close button, another window) leaves key to AppKit.
+- Robustness: every method AppKit calls reads the set with `try_with` / `try_borrow`, and no
+  AppKit call is made while the set is borrowed (the panel's index is read first), so a
+  re-entrant call or one during quit can't panic inside AppKit. `RunEvent::Exit` calls
+  `quicklook::shutdown` (close and detach). A set that replaced a showing one and then failed is
+  reported closed, and `file_preview` clears its "showing" mirror on any failure and on every
+  close, so a stale key never turns Space into a no-op close.
+- Calling `file_preview` for the key showing closes it (toggle); `file_preview_close` closes it
+  and is called whenever the conversation changes (the panel is in the app, so the owner can click
+  back into the main window and move on with it up). A preview queued for the main thread
+  re-checks its token there, so a close that came first wins.
+- Files: the cached read-only, quarantined copies of §3.4 only; draft attachments are copied too
+  (`draft_<hash of the draft/attachment key>` in the cache), never the engine's or the draft's
+  own file.
+- Debug builds: `quicklook/selftest.rs`. `PEREGRINE_DEBUG_QL=<file id>,…` (with
+  `PEREGRINE_HOME`, `PEREGRINE_NO_ENGINE=1`) runs it a few seconds after launch: open at index 1,
+  `→`, the panel's index moved directly (KVO only), `←` / `→` with wrap, a new set while the panel
+  is up, Space, a video and an audio file (open in their app; logged, never opened), the toggle,
+  one item (arrows left to the panel) and Esc, the main window hidden and back, ⌘H and back,
+  deactivation and back, `file_preview_close`. Keys are posted to the app's event queue (routed
+  to the key window like typed keys). Each step logs `qlselftest:` with the panel's state
+  (visible, on screen, key, controller, app active, frame) and the `.qldisplay` bundles loaded in
+  the process. The app asks to be activated before key steps and logs `qlselftest: activate`
+  (macOS lets an app activate itself only when asked from outside: a runner answers with
+  `open -a`). `PEREGRINE_DEBUG_QL_STEP_MS` sets the pause per step;
+  `PEREGRINE_DEBUG_QL_ALLOW_MEDIA=1` lets audio and video into the panel (the experiment above).
+  While it runs, "open in its app" only logs.
 
 IPC (replaces `file_quicklook`):
 
@@ -320,7 +370,7 @@ Rust:
 | `compose/quote.rs` | forward keeps referenced `cid:` images |
 | `compose/mod.rs` | attachment `state`/`inline`; `earlierFiles`; `draft_add_thread_files`; background fetch task; `draft:attachments` |
 | `compose/send.rs` | pre-flight file and size checks, plain errors |
-| `settings/registry.rs` | `attachments.saveFolder` |
+| `settings/registry.rs` | `attachments.saveFolder`, `attachments.quickLook` |
 | `Cargo.toml` | `objc2-quick-look-ui`; (P2) `tauri-plugin-drag` |
 
 UI: `ThreadView.tsx`, `ReadingParts.tsx`, `thread.css`, `Composer.tsx`, `recovery.ts`,
@@ -484,7 +534,8 @@ Built:
   daily; account removal deletes the account's cached copies by file id); `file_open(confirmed)`
   asks for programs with Cancel as the default. The save folder must be absolute, `~` or `~/…`.
 - **Composer keys** (§3.6): `⇧⌘A`, `⌥⌘A`, chip `←` `→` Space `⌫` Esc, chips are the `⌥Tab` stops.
-- **Settings**: `attachments.saveFolder` (Settings → General, text field, `~/` allowed).
+- **Settings**: `attachments.saveFolder` (Settings → General, text field, `~/` allowed);
+  `attachments.quickLook` (Settings → General switch, default on; off opens attachments in their app).
 - **Tests**: Rust (export, forward inline / pending / fetching / size / earlier files), vitest
   (`attachments.test.ts`), e2e `cases/attachments.mjs` in both engines; mock Quick Look stub.
 - **Bench**: `reading.export.materialize`, `reading.preview_prepare`,
@@ -492,16 +543,17 @@ Built:
 
 Not done in this pass:
 
-- **Native `QLPreviewPanel`** (§3.1): not built. The spike needs the running app, which this pass
-  could not drive. `file_preview` runs `qlmanage -p` with **every** local file of the set, the
-  current one first, so its own `←` `→` step through them; the rest of the IPC (`items`, `index`,
-  `token`, `preview:current` / `preview:closed` events) is in place for the native panel, which
-  only has to emit the events. `preview:current` therefore only fires in the mock today, so in
-  the app the chip cursor does **not** follow the panel's arrows, and the panel's "n of m"
-  counts from the file it opened on (the set is rotated so it opens there). Files not on disk
-  are left out of that preview and asked for, so they are in the next one. That `qlmanage -p a
-  b c` steps with its arrows, and which window is key afterwards, still needs the by-hand check
-  of §5 in the installed app.
+- **Native `QLPreviewPanel`** (§3.1): built on `native-quicklook` (see §3.1). Checked with the
+  debug self-test in a fixture dev build (30 s 1080p H.264 clip, 30 s AAC file, 7-page PDF,
+  4032×3024 JPEG, 2400×1600 PNG): `←` `→` with wrap, KVO-only moves, a new set while up, Space,
+  Esc, the toggle, one item, window hidden, ⌘H, deactivation, close; events and the "showing"
+  mirror; video and audio open in their app; every display bundle in `QuickLookUIService`, none in
+  Peregrine; no crash report. **Not yet checked with the screen unlocked**: the run on 6 Dec was
+  made while the Mac was locked, so the app could not become active, the panel was never on
+  screen, posted keys did not reach it and its close animation did not finish (it reported
+  visible after `orderOut:`). Still to do by hand in the installed app: Space from a chip with the
+  app frontmost, the preview content drawn, focus back on the conversation, the panel's own
+  arrows and grid, both displays (§5).
 - Clicking a body image opens it in Quick Look (§3.3 "Body images"): not built.
 - Patch 0004's own wording: unchanged. The text is upstream context in the patch, not ours, and the
   `draft_send` pre-flight now refuses before the engine could say it.

@@ -25,7 +25,7 @@ import { TranslateBar, TranslatedBody } from "../ai/TranslateBar";
 import { describeUnsubscribe, readingApi } from "./readingApi";
 import { Attachments, ConfirmDialog, IconMute, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
 import { attachmentHome, conversationFiles, listedFiles, spaceAction, spaceTarget, stepFile } from "./attachmentCursor";
-import { cancelPendingPreview, openFile, preview, saveFileAs, saveFiles } from "./fileStore";
+import { closePreview, openFile, preview, saveFileAs, saveFiles } from "./fileStore";
 import { IconPaperclip } from "./FileIcon";
 import type { FileRef } from "../../lib/api";
 import { InviteCard } from "./InviteCard";
@@ -464,8 +464,9 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       offs.forEach((p) => void p.then((off) => off(), () => {}));
     };
   }, []);
-  // Leaving the conversation drops a preview still waiting on a download (nothing pops up later).
-  useEffect(() => () => cancelPendingPreview(), [tid]);
+  // Leaving the conversation closes its preview, and drops one still waiting on a download
+  // (nothing pops up later). Keys from another conversation's panel are ignored (focusChip).
+  useEffect(() => () => closePreview(), [tid]);
   // A program asks before it opens (§3.4): Cancel is the default.
   const [askOpen, setAskOpen] = useState<{ name: string; fileId: string; answer: (yes: boolean) => void } | null>(null);
   const open = (f: FileRef) => void openFile(f, (name) => new Promise<boolean>((answer) => setAskOpen({ name, fileId: f.id, answer })));

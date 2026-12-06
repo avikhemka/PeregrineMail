@@ -24,6 +24,10 @@ cp build/fixtures/edgehill.db "$HOME/peregrine-dev/engine/"
 PEREGRINE_HOME="$HOME/peregrine-dev" PEREGRINE_NO_ENGINE=1 pnpm tauri dev
 ```
 
+With `PEREGRINE_HOME` set, the read-only attachment copies that preview, open and save act on
+(docs/attachments.md §3.4) live in `$PEREGRINE_HOME/cache/Attachments`, not the app's cache
+folder, and removing an account there deletes its copies from that folder.
+
 ## What is in it
 
 - Schema: `tests/fixtures/engine/schema.sql` verbatim (the real engine DDL, incl. FTS5).
