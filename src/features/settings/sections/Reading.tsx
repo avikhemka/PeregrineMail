@@ -5,9 +5,18 @@ import { useEffect, useState } from "react";
 import { readingApi, type ImageTrustInfo } from "../../thread/readingApi";
 import { refreshImagePolicy } from "../../thread/threadCache";
 import { registerSettingsGroup } from "../registry";
-import { normalizeAddress, type ImagePolicy, type SettingKey, type SettingsValues } from "../schema";
+import { normalizeAddress, type ImagePolicy, type PaneReadDelay, type SettingKey, type SettingsValues } from "../schema";
 import { useSettings } from "../store";
 import { ChipList, Fold, Row, Segmented, Select, Switch, useSetting } from "../ui";
+
+/** Reading pane mark-as-read delay (docs/reading-pane.md §6). */
+export const PANE_READ_OPTIONS: { value: PaneReadDelay; label: string }[] = [
+  { value: 0, label: "Right away" },
+  { value: 1, label: "After 1 second" },
+  { value: 2, label: "After 2 seconds" },
+  { value: 5, label: "After 5 seconds" },
+  { value: null, label: "Only when I open it ↵" },
+];
 
 export const IMAGE_POLICY_OPTIONS: { value: ImagePolicy; label: string }[] = [
   { value: "allow", label: "Always" },
@@ -34,6 +43,7 @@ registerSettingsGroup({
   order: 10,
   rows: [
     { id: "reading.markRead", label: "Mark as read when opened", tip: "U marks a conversation unread again.", keywords: ["unread"], keys: ["reading.markReadOnOpen"] },
+    { id: "reading.paneMarkRead", label: "In the reading pane", tip: "When a conversation shown beside the list counts as read.", keywords: ["unread", "preview", "reading pane", "delay"], keys: ["reading.paneMarkReadAfter"], parent: "reading.markRead" },
     { id: "reading.images", label: "Load remote images", tip: "Remote images can tell senders when and where you opened their mail.", keywords: ["tracking", "pixels", "privacy", "pictures"], keys: ["reading.remoteImages"], palette: true },
     { id: "reading.imagesOrg", label: "From your domains", tip: "Mail from your domains; a forged sender in them could still load images.", keywords: ["organisation", "organization", "images"], keys: ["reading.trustOrganization"], parent: "reading.images" },
     { id: "reading.imagesFrequent", label: "From people you email often", tip: "People you’ve sent at least this many messages to.", keywords: ["images", "frequent"], keys: ["reading.trustFrequent", "reading.trustFrequentMin"], parent: "reading.images" },
@@ -53,6 +63,7 @@ function useImageSetting<K extends ImageKey>(key: K) {
 
 function Reading() {
   const markRead = useSetting("reading.markReadOnOpen");
+  const paneRead = useSetting("reading.paneMarkReadAfter");
   const mode = useImageSetting("reading.remoteImages");
   const org = useImageSetting("reading.trustOrganization");
   const freq = useImageSetting("reading.trustFrequent");
@@ -79,6 +90,16 @@ function Reading() {
       <Row id="reading.markRead" state={markRead.state}>
         <Switch label="Mark as read when opened" checked={markRead.value} onChange={(v) => void markRead.set(v)} />
       </Row>
+      {markRead.value && (
+        <Row id="reading.paneMarkRead" nested state={paneRead.state}>
+          <Select<PaneReadDelay>
+            label="In the reading pane"
+            value={paneRead.value}
+            options={PANE_READ_OPTIONS}
+            onChange={(v) => void paneRead.set(v)}
+          />
+        </Row>
+      )}
       <Row id="reading.images" state={mode.state}>
         <Segmented<ImagePolicy> label="Load remote images" value={mode.value} options={IMAGE_POLICY_OPTIONS} onChange={(v) => void mode.set(v)} />
       </Row>

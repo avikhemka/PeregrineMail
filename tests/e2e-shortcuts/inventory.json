@@ -39,6 +39,10 @@
     "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
     "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
     "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+    "pane-list": "Reading pane on (?pane=right, docs/reading-pane.md): list, cursor's conversation beside it, the keyboard in the list region (data-pane-region=list)",
+    "pane": "Reading pane on, the keyboard in the pane region (↵ on a row: data-pane-region=pane), the list still on screen",
+    "pane-selection": "Reading pane on, rows checked with X in the list (the pane shows the selection card)",
+    "pane-narrow": "Reading pane on in a window too narrow for it (800 px: main area under 764 px): one column, behaves as list / thread",
     "attachments": "An attachment chip focused in a conversation with files on two messages (?attach=multi, A pressed), docs/attachments.md §3.2",
     "preview": "The mock's Quick Look stub open over a conversation ([data-mock-preview]; the real QLPreviewPanel is key and takes every key)",
     "composer-attachments": "A composer attachment chip focused (F on a conversation with files, then ⌥⌘A)"
@@ -52,44 +56,44 @@
   ],
   "summary": {
     "navigation": {
-      "commands": 18,
+      "commands": 19,
       "localKeys": 3,
-      "works": 86,
-      "inert": 92,
-      "cells": 178
+      "works": 105,
+      "inert": 100,
+      "cells": 205
     },
     "triage": {
       "commands": 18,
       "localKeys": 7,
-      "works": 86,
-      "inert": 157,
-      "cells": 243
+      "works": 101,
+      "inert": 159,
+      "cells": 260
     },
     "compose": {
       "commands": 15,
       "localKeys": 29,
-      "works": 55,
-      "inert": 66,
-      "cells": 121
+      "works": 59,
+      "inert": 67,
+      "cells": 126
     },
     "ai-search-palette": {
       "commands": 28,
       "localKeys": 35,
-      "works": 114,
+      "works": 118,
       "inert": 174,
-      "cells": 288
+      "cells": 292
     },
     "reading-and-misc": {
       "commands": 26,
       "localKeys": 8,
-      "works": 41,
-      "inert": 83,
-      "cells": 124
+      "works": 50,
+      "inert": 85,
+      "cells": 135
     },
     "total": {
-      "commands": 105,
+      "commands": 106,
       "localKeys": 82,
-      "cells": 954
+      "cells": 1018
     }
   },
   "commands": [
@@ -206,7 +210,8 @@
         "list",
         "thread",
         "selection",
-        "select-all"
+        "select-all",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -222,7 +227,10 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes",
+      "effect": {
+        "*": "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes",
+        "pane-list": "the cursor row is muted and leaves the list; the pane follows the next row"
+      },
       "notes": "M"
     },
     {
@@ -342,7 +350,7 @@
       "handlers": [
         {
           "at": "src/features/thread/ThreadView.tsx",
-          "enabled": "attOn"
+          "enabled": "attOn && fullKeys"
         }
       ],
       "works": [
@@ -467,18 +475,24 @@
       "handlers": [
         {
           "at": "src/features/thread/ThreadView.tsx",
-          "enabled": "!!detail && !unsub && keysActive"
+          "enabled": "!!detail && !unsub && fullKeys"
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane"
       ],
       "inert": [
         "typing",
         "composer",
-        "settings"
+        "settings",
+        "pane-list"
       ],
-      "effect": "with no attachment chip on screen to preview, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+      "effect": {
+        "*": "with no attachment chip on screen to preview, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+        "pane": "Space pages the pane's conversation",
+        "pane-list": "Space moves into the pane (thread.open); nothing scrolls"
+      },
       "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
     },
     {
@@ -494,7 +508,7 @@
       "handlers": [
         {
           "at": "src/features/thread/ThreadView.tsx",
-          "enabled": "!!detail && !unsub && keysActive"
+          "enabled": "!!detail && !unsub && fullKeys"
         }
       ],
       "works": [
@@ -526,7 +540,9 @@
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane-list",
+        "pane"
       ],
       "inert": [
         "list",
@@ -536,7 +552,10 @@
         "sheet",
         "settings"
       ],
-      "effect": "the next message of the open conversation becomes current (2 px accent bar) with its header at the top of the pane; a collapsed one expands, the 'N earlier messages' divider opens onto the first hidden one; first press from a conversation still at its top (only the latest open) starts at the latest message; at the latest it only marks that message current (accent bar), nothing moves (no wrap, no toast). Held, it keeps moving. After a click into a message, from that message",
+      "effect": {
+        "*": "the next message of the open conversation becomes current (2 px accent bar) with its header at the top of the pane; a collapsed one expands, the 'N earlier messages' divider opens onto the first hidden one; first press from a conversation still at its top (only the latest open) starts at the latest message; at the latest it only marks that message current (accent bar), nothing moves (no wrap, no toast). Held, it keeps moving. After a click into a message, from that message",
+        "pane-list": "the pane's next message becomes current, without leaving the list"
+      },
       "notes": "⌥↓ or N. ↓ / J stay on conversations (nav.down)."
     },
     {
@@ -557,7 +576,9 @@
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane-list",
+        "pane"
       ],
       "inert": [
         "list",
@@ -567,7 +588,10 @@
         "sheet",
         "settings"
       ],
-      "effect": "mirror of thread.nextMessage: from the latest, ⌥↑ opens the divider and lands on the message just above; at the first it only marks that message current",
+      "effect": {
+        "*": "mirror of thread.nextMessage: from the latest, ⌥↑ opens the divider and lands on the message just above; at the first it only marks that message current",
+        "pane-list": "the pane's previous message becomes current, without leaving the list"
+      },
       "notes": "⌥↑ or P"
     },
     {
@@ -615,7 +639,8 @@
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane-list"
       ],
       "inert": [
         "list",
@@ -625,7 +650,10 @@
         "sheet",
         "settings"
       ],
-      "effect": "the latest message becomes current with its header at the top (as far as the pane scrolls)",
+      "effect": {
+        "*": "the latest message becomes current with its header at the top (as far as the pane scrolls)",
+        "pane-list": "the pane's latest message becomes current"
+      },
       "notes": "⌘↓"
     },
     {
@@ -640,11 +668,12 @@
       "handlers": [
         {
           "at": "src/features/thread/ThreadView.tsx",
-          "enabled": "navOn"
+          "enabled": "navOn && fullKeys"
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane"
       ],
       "inert": [
         "list",
@@ -652,9 +681,14 @@
         "composer",
         "find",
         "sheet",
-        "settings"
+        "settings",
+        "pane-list"
       ],
-      "effect": "the current message (else the latest) collapses, or expands; its header stays where it was",
+      "effect": {
+        "*": "the current message (else the latest) collapses, or expands; its header stays where it was",
+        "pane": "O collapses / expands the current message",
+        "pane-list": "O moves into the pane (thread.open) and toggles nothing"
+      },
       "notes": "O"
     },
     {
@@ -673,7 +707,8 @@
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane-list"
       ],
       "inert": [
         "list",
@@ -683,7 +718,10 @@
         "sheet",
         "settings"
       ],
-      "effect": "with anything collapsed or behind the divider: every message expands (no divider); again: back to the opening layout (first, divider, latest). ⌥-click on a message header does the same",
+      "effect": {
+        "*": "with anything collapsed or behind the divider: every message expands (no divider); again: back to the opening layout (first, divider, latest). ⌥-click on a message header does the same",
+        "pane-list": "⇧O expands every message in the pane"
+      },
       "notes": "⇧O"
     },
     {
@@ -724,7 +762,10 @@
         "snoozed",
         "snoozed-thread",
         "scheduled",
-        "focus"
+        "focus",
+        "pane-list",
+        "pane",
+        "pane-narrow"
       ],
       "inert": [
         "typing",
@@ -744,7 +785,10 @@
         "selection": "cursor moves; the checked rows stay checked",
         "snoozed": "cursor moves to the next reminder row (the Reminders view's own handler)",
         "snoozed-thread": "the next conversation of Reminders opens in place (its order, not the role view's rows); Esc returns to Reminders on it",
-        "scheduled": "cursor moves to the next scheduled send (ScheduledView's own handler)"
+        "scheduled": "cursor moves to the next scheduled send (ScheduledView's own handler)",
+        "pane-list": "cursor moves; the pane follows ([data-pane-id] = the cursor row; a held J lands once, 90 ms after the last repeat); focus stays in the list",
+        "pane": "the next conversation in the pane; the list cursor moves with it",
+        "pane-narrow": "as in the list (one column)"
       },
       "notes": "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."
     },
@@ -786,7 +830,9 @@
         "snoozed",
         "snoozed-thread",
         "scheduled",
-        "focus"
+        "focus",
+        "pane-list",
+        "pane"
       ],
       "inert": [
         "typing",
@@ -797,14 +843,19 @@
         "when-picker",
         "add-account"
       ],
-      "effect": "mirror of nav.down: previous row / previous conversation; stops at the first row. In focus: back to the previous undecided conversation (a skipped one included)"
+      "effect": {
+        "*": "mirror of nav.down: previous row / previous conversation; stops at the first row. In focus: back to the previous undecided conversation (a skipped one included)",
+        "pane-list": "cursor moves up; the pane follows",
+        "pane": "the previous conversation in the pane; the cursor moves with it"
+      }
     },
     {
       "id": "thread.open",
       "title": "Open conversation",
       "keys": [
         "enter",
-        "space"
+        "space",
+        "o"
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
@@ -834,12 +885,15 @@
         "drafts",
         "snoozed",
         "scheduled",
-        "focus-end"
+        "focus-end",
+        "pane-list",
+        "pane-narrow"
       ],
       "inert": [
         "typing",
         "sheet",
-        "settings"
+        "settings",
+        "pane"
       ],
       "effect": {
         "focus-end": "with skipped conversations: the walk goes through them again from the first (never opens the hidden list's cursor row)",
@@ -848,9 +902,12 @@
         "split": "the cursor row opens",
         "drafts": "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
         "snoozed": "the conversation of the cursor reminder opens",
-        "scheduled": "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)"
+        "scheduled": "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
+        "pane-list": "↵ / Space / O: the keyboard moves into the pane (data-pane-region=pane) on the same conversation, marked read at once; no remount",
+        "pane-narrow": "the conversation opens full width (Single layout)",
+        "pane": "declines: ↵ is Reply all, Space pages, O toggles a message"
       },
-      "notes": "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."
+      "notes": "Enter, Space and O (Gmail's open key). In an open conversation thread.open declines: Enter becomes compose.replyAll, Space attachment.quicklook and O thread.toggleMessage. In Scheduled only Enter edits (Space and O are inert). Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."
     },
     {
       "id": "nav.back",
@@ -943,10 +1000,13 @@
         "late-prompt",
         "confirm-dialog",
         "find",
-        "focus"
+        "focus",
+        "pane",
+        "pane-selection"
       ],
       "inert": [
-        "list"
+        "list",
+        "pane-list"
       ],
       "effect": {
         "focus": "focus ends: sidebar and list come back, the cursor on the conversation that was on screen (a composer, summary card or find bar over it closes first)",
@@ -968,7 +1028,10 @@
         "ai-ask": "Ask closes",
         "split-editor": "editor closes, nothing saved",
         "late-prompt": "keeps the late send scheduled (once the prompt has been up 600 ms)",
-        "confirm-dialog": "dialog closes, nothing sent"
+        "confirm-dialog": "dialog closes, nothing sent",
+        "pane": "back to the list region: cursor on the same row, the pane unchanged",
+        "pane-selection": "the selection clears; the pane shows the cursor's conversation again",
+        "pane-list": "nothing: Esc never hides the pane"
       },
       "notes": "Escape is the one key that passes through text fields (dispatchKey). Handlers stack: the newest open layer closes first."
     },
@@ -993,7 +1056,8 @@
         "search",
         "selection",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1003,7 +1067,10 @@
         "settings",
         "add-account"
       ],
-      "effect": "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)",
+      "effect": {
+        "*": "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)",
+        "pane-list": "the Inbox; the pane follows its cursor"
+      },
       "notes": "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."
     },
     {
@@ -1191,7 +1258,8 @@
         "snoozed",
         "scheduled",
         "settings",
-        "add-account"
+        "add-account",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1201,7 +1269,8 @@
       "effect": {
         "list": "the command palette opens with focus in its input",
         "settings": "Settings closes and the palette opens in its place (never two dialogs stacked)",
-        "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)"
+        "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)",
+        "pane-list": "the palette opens"
       },
       "notes": "⌘K. In the composer ⌘K is 'insert link' (composer-local). Over the sheet it is inert by design: the sheet owns the keyboard (ShortcutSheet's capture listener); Esc first."
     },
@@ -1228,7 +1297,10 @@
         "select-all",
         "split",
         "snoozed-thread",
-        "focus"
+        "focus",
+        "pane-list",
+        "pane",
+        "pane-selection"
       ],
       "inert": [
         "typing",
@@ -1253,7 +1325,10 @@
         "selection": "every checked row leaves; selection clears",
         "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
         "split": "the row leaves the split",
-        "snoozed-thread": "the next conversation in Reminders' order opens (the one J would open), not the role view's next row; none left: back to Reminders"
+        "snoozed-thread": "the next conversation in Reminders' order opens (the one J would open), not the role view's next row; none left: back to Reminders",
+        "pane-list": "the cursor row is marked done; the cursor moves to the next row and the pane follows",
+        "pane": "the pane's conversation is marked done; the next one opens in the pane",
+        "pane-selection": "the checked rows are marked done; the selection card goes"
       },
       "notes": "E"
     },
@@ -1277,7 +1352,9 @@
         "thread",
         "selection",
         "select-all",
-        "snoozed-thread"
+        "snoozed-thread",
+        "pane-list",
+        "pane-selection"
       ],
       "inert": [
         "typing",
@@ -1298,7 +1375,9 @@
         "thread": "the open conversation goes to Trash and the next one opens; undo toast",
         "selection": "the checked rows go to Trash and leave the view; undo toast",
         "select-all": "every row of the view goes to Trash; undo toast",
-        "snoozed-thread": "the conversation goes to Trash and the next one in Reminders' order opens"
+        "snoozed-thread": "the conversation goes to Trash and the next one in Reminders' order opens",
+        "pane-list": "the cursor row goes to the trash; the cursor moves on and the pane follows",
+        "pane-selection": "the checked rows go to the trash; the card goes"
       },
       "notes": "#"
     },
@@ -1321,7 +1400,8 @@
         "list",
         "thread",
         "selection",
-        "select-all"
+        "select-all",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1337,7 +1417,10 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open",
+      "effect": {
+        "*": "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open",
+        "pane-list": "the cursor row toggles unread; a preview's pending mark-as-read is cancelled"
+      },
       "notes": "U"
     },
     {
@@ -1360,7 +1443,9 @@
         "thread",
         "selection",
         "select-all",
-        "search"
+        "search",
+        "pane-list",
+        "pane-selection"
       ],
       "inert": [
         "typing",
@@ -1376,7 +1461,11 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "star toggles (row-glyph--star); a second S unstars",
+      "effect": {
+        "*": "star toggles (row-glyph--star); a second S unstars",
+        "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows",
+        "pane-selection": "every checked row is starred; the card stays"
+      },
       "notes": "S"
     },
     {
@@ -1479,7 +1568,8 @@
         "search",
         "focus",
         "snoozed",
-        "think-later"
+        "think-later",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1494,7 +1584,10 @@
         "add-account",
         "scheduled"
       ],
-      "effect": "the last triage / Remind me / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one. In Reminders a reminder removed (⌫) or changed (H) there comes back ('Reminder put back'); in Think later a conversation H took off the pile goes back on it",
+      "effect": {
+        "*": "the last triage / Remind me / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one. In Reminders a reminder removed (⌫) or changed (H) there comes back ('Reminder put back'); in Think later a conversation H took off the pile goes back on it",
+        "pane-list": "the row comes back; the cursor and the pane go back to it"
+      },
       "notes": "Z"
     },
     {
@@ -1516,7 +1609,8 @@
         "list",
         "search",
         "split",
-        "select-all"
+        "select-all",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -1529,9 +1623,13 @@
         "when-picker",
         "ai-ask",
         "split-editor",
-        "add-account"
+        "add-account",
+        "pane"
       ],
-      "effect": "the cursor row is checked / unchecked (row--checked; 'N selected' in the bar). After ⌘A it excludes the row.",
+      "effect": {
+        "*": "the cursor row is checked / unchecked (row--checked; 'N selected' in the bar). After ⌘A it excludes the row.",
+        "pane-list": "the row is checked; the pane shows the selection card ('1 conversation selected' and the keys)"
+      },
       "notes": "X"
     },
     {
@@ -1554,7 +1652,8 @@
       "works": [
         "list",
         "search",
-        "selection"
+        "selection",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -1569,7 +1668,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "the cursor row and the next are checked; cursor moves down",
+      "effect": {
+        "*": "the cursor row and the next are checked; cursor moves down",
+        "pane-list": "the cursor row and the next are checked; the pane shows the selection card"
+      },
       "notes": "⇧J, ⇧↓"
     },
     {
@@ -1628,7 +1730,8 @@
       "works": [
         "list",
         "search",
-        "split"
+        "split",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -1641,9 +1744,13 @@
         "when-picker",
         "ai-ask",
         "split-editor",
-        "add-account"
+        "add-account",
+        "pane"
       ],
-      "effect": "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)",
+      "effect": {
+        "*": "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)",
+        "pane-list": "every row is checked; the selection card says 'All N in Inbox'"
+      },
       "notes": "⌘A. In a text field ⌘A selects the text instead."
     },
     {
@@ -1668,7 +1775,8 @@
         "search",
         "selection",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1682,7 +1790,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "composer 'New message' opens with focus in To; a second C refocuses the open one",
+      "effect": {
+        "*": "composer 'New message' opens with focus in To; a second C refocuses the open one",
+        "pane-list": "a new message opens, docked over the pane; the list stays visible"
+      },
       "notes": "C, or ⌘N (File → New Email in the macOS menu bar; a real key equivalent there, so it also works from a field)"
     },
     {
@@ -1704,7 +1815,8 @@
         "list",
         "thread",
         "search",
-        "focus"
+        "focus",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1718,7 +1830,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "composer 'Reply' opens on the cursor row's / open conversation, focus in the body. In focus: on the walk's conversation; ⌘↵ sends and the next conversation opens",
+      "effect": {
+        "*": "composer 'Reply' opens on the cursor row's / open conversation, focus in the body. In focus: on the walk's conversation; ⌘↵ sends and the next conversation opens",
+        "pane-list": "Reply to the pane's conversation; the composer docks over the pane, the list stays visible; the conversation is marked read"
+      },
       "notes": "R"
     },
     {
@@ -1737,7 +1852,8 @@
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "pane"
       ],
       "inert": [
         "list",
@@ -1750,9 +1866,14 @@
         "when-picker",
         "ai-ask",
         "split-editor",
-        "add-account"
+        "add-account",
+        "pane-list"
       ],
-      "effect": "composer 'Reply all' opens on the open conversation",
+      "effect": {
+        "*": "composer 'Reply all' opens on the open conversation",
+        "pane": "Reply all on the pane's conversation",
+        "pane-list": "↵ moves into the pane instead (no composer)"
+      },
       "notes": "Enter inside a conversation (in the list Enter opens instead)"
     },
     {
@@ -1772,7 +1893,8 @@
       ],
       "works": [
         "list",
-        "thread"
+        "thread",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1786,7 +1908,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "composer 'Forward' opens",
+      "effect": {
+        "*": "composer 'Forward' opens",
+        "pane-list": "Forward the pane's conversation; the composer docks over the pane"
+      },
       "notes": "F"
     },
     {
@@ -2168,7 +2293,8 @@
         "snoozed",
         "scheduled",
         "focus",
-        "think-later"
+        "think-later",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2184,7 +2310,8 @@
         "snoozed": "change the time: the picker opens for the cursor reminder ('Change reminder'); Z puts the old time back",
         "think-later": "the Remind me picker for the cursor row; a time takes it off the pile (toast '… · off your Think later pile'); Z puts it back on the pile",
         "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
-        "focus": "a decision: the Remind me picker for the walk's conversation; a time sets it, the next opens, 'N left' drops by one; the end card counts 'N reminders set'"
+        "focus": "a decision: the Remind me picker for the walk's conversation; a time sets it, the next opens, 'N left' drops by one; the end card counts 'N reminders set'",
+        "pane-list": "the snooze picker opens for the cursor row (the pane's conversation)"
       },
       "notes": "H. One picker in every context (docs/remind-me.md); in focus it is a decision (focus.mjs)."
     },
@@ -2547,7 +2674,8 @@
         "thread",
         "list",
         "search",
-        "find"
+        "find",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2560,7 +2688,8 @@
         "thread": "the find bar opens at the top of the conversation with focus in its field (the text typed last time selected); typing searches every message: expanded bodies inside their frames, collapsed messages' stored bodies, folded quoted text, a translation on screen",
         "list": "the search field shows with focus (as /): outside a conversation only the shell's fallback handler is left, and it opens mail search",
         "search": "focus back in the search field (the same fallback)",
-        "find": "focus back in the find field with its text selected"
+        "find": "focus back in the find field with its text selected",
+        "pane-list": "the find bar opens at the top of the pane (the conversation is on screen); Esc closes it, the next Esc goes nowhere"
       },
       "notes": "⌘F. A held ⌘F acts once."
     },
@@ -2638,7 +2767,8 @@
         "split",
         "snoozed",
         "scheduled",
-        "search"
+        "search",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2652,7 +2782,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
+      "effect": {
+        "*": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
+        "pane-list": "the search field in the list column, wide enough to read the query (the ⌘K hint steps aside); results listed, the pane follows them once they settle; typing never marks the top hit read"
+      },
       "notes": "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"
     },
     {
@@ -2715,7 +2848,8 @@
         "search",
         "snoozed",
         "scheduled",
-        "sheet"
+        "sheet",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2729,7 +2863,8 @@
       ],
       "effect": {
         "list": "the shortcut sheet opens; commands with no live handler here are dimmed",
-        "sheet": "? again closes the sheet (its close key, the user's binding)"
+        "sheet": "? again closes the sheet (its close key, the user's binding)",
+        "pane-list": "the shortcut sheet opens"
       },
       "notes": "?"
     },
@@ -2933,6 +3068,7 @@
       "id": "layout.toggleSidebar",
       "title": "Toggle sidebar",
       "keys": [
+        "mod+b",
         "mod+backslash"
       ],
       "paletteGroup": "General",
@@ -2948,21 +3084,67 @@
         "list",
         "thread",
         "search",
+        "palette",
+        "pane-list",
+        "pane"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "sheet",
+        "settings",
+        "focus"
+      ],
+      "effect": {
+        "list": "the sidebar collapses to the icon rail (:root[data-sidebar=collapsed], .sb 78 px wide); again: expands. The list keeps its cursor and rows and widens",
+        "thread": "the rail toggles; the open conversation stays open and re-measures to the new width",
+        "search": "the rail toggles; the results and the query stay",
+        "palette": "palette \"Toggle sidebar\": the rail toggles after the palette closes",
+        "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure",
+        "pane": "⌘B: the rail toggles; the pane keeps the keyboard (after a click into a message too)",
+        "focus": "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)"
+      },
+      "notes": "⌘B and ⌘\\ (by key position too); every case runs with each chord. In the composer body ⌘B is bold and ⌘\\ clears formatting; in To / Subject both do nothing. After a click into a message (focus handed back) both toggle. Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
+    },
+    {
+      "id": "layout.toggleReadingPane",
+      "title": "Turn reading pane on",
+      "keys": [
+        "mod+shift+backslash"
+      ],
+      "paletteGroup": "General",
+      "testGroup": "navigation",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "!modal && !focusOn"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "pane-list",
+        "pane",
+        "pane-narrow",
         "palette"
       ],
       "inert": [
         "typing",
         "composer",
         "sheet",
-        "settings"
+        "settings",
+        "focus"
       ],
       "effect": {
-        "list": "the sidebar collapses to the icon rail (:root[data-sidebar=collapsed], .sb 78 px wide); again: expands. The list keeps its cursor and rows and widens",
-        "thread": "the rail toggles; the open conversation stays open and re-measures to the new width",
-        "search": "the rail toggles; the results and the query stay",
-        "palette": "palette \"Toggle sidebar\": the rail toggles after the palette closes"
+        "list": "the reading pane turns on: list and the cursor's conversation side by side (main.main--pane), the list region active",
+        "thread": "the pane turns on with the open conversation in it and the keyboard there (pane region)",
+        "pane-list": "the pane turns off: Single layout, the list full width, cursor unchanged",
+        "pane": "the pane turns off: the conversation stays open full width",
+        "pane-narrow": "off and on: the setting changes; turning it on says 'The reading pane shows when the window is wider'",
+        "palette": "palette 'Turn reading pane on' / '…off' (the title follows the setting) toggles it after the palette closes"
       },
-      "notes": "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
+      "notes": "⌘⇧\\ (by key position). Persists as layout.readingPane; cached so the first paint has the right layout. View › Reading Pane runs it too."
     },
     {
       "id": "chips.pick1",
@@ -3132,7 +3314,8 @@
       "works": [
         "chips",
         "ai-summary",
-        "snoozed-thread"
+        "snoozed-thread",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -3160,7 +3343,8 @@
       "effect": {
         "chips": "4: a Reply composer, draft streaming in",
         "ai-summary": "same as chips: the row sits in the summary card",
-        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed",
+        "pane-list": "the pane's chip row answers: a Reply composer docked over the pane (chip keys act on the conversation beside the list)"
       },
       "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
     },
@@ -3318,7 +3502,8 @@
         "split",
         "think-later",
         "focus",
-        "focus-end"
+        "focus-end",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -3331,7 +3516,8 @@
         "split": "focus walks the current split",
         "think-later": "focus walks the Think later pile; T there means 'back to the Inbox'",
         "focus": "G F again leaves focus (as Esc)",
-        "focus-end": "leaves focus from the end card"
+        "focus-end": "leaves focus from the end card",
+        "pane-list": "focus takes the whole window (no pane); leaving it lands on the pane layout, list region"
       },
       "notes": "G then F. Search results, Drafts, Reminders, Scheduled, Sent, Trash and Spam answer with a toast ('Focus works on Inbox, a split, a mailbox or Think later')."
     },
@@ -3356,7 +3542,8 @@
         "selection",
         "split",
         "focus",
-        "think-later"
+        "think-later",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -3372,7 +3559,8 @@
         "split": "the row leaves the split",
         "focus": "a decision: on the pile, the walk's next conversation opens, 'N left' drops by one",
         "think-later": "back to the Inbox: the row leaves the pile view, toast 'Back in your Inbox'",
-        "focus-end": "nothing (no conversation on screen; the hidden list is never touched)"
+        "focus-end": "nothing (no conversation on screen; the hidden list is never touched)",
+        "pane-list": "the cursor row goes on the Think later pile; the cursor moves on and the pane follows"
       },
       "notes": "T (⇧T is Translate, G T is Sent)"
     },
@@ -4889,7 +5077,16 @@
       "title": "Toggle Sidebar",
       "command": "layout.toggleSidebar",
       "keys": [
+        "mod+b",
         "mod+backslash"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Reading Pane",
+      "command": "layout.toggleReadingPane",
+      "keys": [
+        "mod+shift+backslash"
       ]
     },
     {

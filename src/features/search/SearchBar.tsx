@@ -256,7 +256,7 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void s.searchServer()}
             >
-              Search server <kbd>⌘↵</kbd>
+              <span className="sb-server-word">Search server</span> <kbd>⌘↵</kbd>
             </button>
           ) : server.retry ? (
             <button

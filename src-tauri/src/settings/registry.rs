@@ -369,6 +369,17 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: "reading.paneMarkReadAfter",
+        doc: "Reading pane: a conversation shown beside the list counts as read after this many seconds on screen \
+              (0, 1, 2 or 5; default 2); null = only when opened with Enter. reading.markReadOnOpen off turns it off too.",
+        default: || json!(2),
+        validate: |v| match v {
+            Value::Null => Ok(Value::Null),
+            Value::Number(n) if matches!(n.as_i64(), Some(0 | 1 | 2 | 5)) && n.is_i64() => Ok(v.clone()),
+            _ => Err("must be 0, 1, 2 or 5 seconds, or null (only when opened)".into()),
+        },
+    },
+    KeyDef {
         key: "notify.enabled",
         doc: "Show macOS notifications for new mail (NAV-7).",
         default: || json!(true),
@@ -397,6 +408,18 @@ pub static KEYS: &[KeyDef] = &[
         doc: "Collapse the sidebar to an icon rail (⌘\\ or the palette's \"Toggle sidebar\").",
         default: || json!(false),
         validate: boolean,
+    },
+    KeyDef {
+        key: "layout.readingPane",
+        doc: "Reading pane: \"right\" shows the conversation beside the list (⌘⇧\\, View › Reading Pane); \"off\" (default) opens it full width.",
+        default: || json!("off"),
+        validate: |v| one_of(v, &["off", "right"]),
+    },
+    KeyDef {
+        key: "layout.paneListWidth",
+        doc: "Reading pane: the list column's width in px, 300–1200 (default 380; the divider sets it).",
+        default: || json!(380),
+        validate: |v| int_range(v, 300, 1200, "px"),
     },
     KeyDef {
         key: "app.launchAtLogin",

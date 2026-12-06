@@ -494,3 +494,23 @@ fn version_2_file_signatures_move_into_the_library() {
         assert_eq!((i.signature_html.as_str(), i.reply_signature_html.as_str()), ("<p>Shared</p>", "<p>Shared</p>"));
     }
 }
+
+#[test]
+fn reading_pane_keys_default_and_validate() {
+    let t = open_with(None);
+    let v = t.s.snapshot().unwrap().values;
+    assert_eq!(v["layout.readingPane"], json!("off"));
+    assert_eq!(v["layout.paneListWidth"], json!(380));
+    assert_eq!(v["reading.paneMarkReadAfter"], json!(2));
+    assert_eq!(t.s.set("layout.readingPane", &json!("right")).unwrap(), json!("right"));
+    assert!(t.s.set("layout.readingPane", &json!("below")).is_err());
+    assert_eq!(t.s.set("layout.paneListWidth", &json!(420)).unwrap(), json!(420));
+    assert!(t.s.set("layout.paneListWidth", &json!(299)).is_err());
+    assert!(t.s.set("layout.paneListWidth", &json!(1201)).is_err());
+    for ok in [json!(0), json!(1), json!(2), json!(5), Value::Null] {
+        assert_eq!(t.s.set("reading.paneMarkReadAfter", &ok).unwrap(), ok);
+    }
+    for bad in [json!(3), json!(-1), json!(1.5), json!("2")] {
+        assert!(t.s.set("reading.paneMarkReadAfter", &bad).is_err(), "{bad}");
+    }
+}

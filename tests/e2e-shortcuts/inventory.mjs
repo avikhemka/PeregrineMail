@@ -158,7 +158,7 @@ const localKeys = LOCAL_KEYS.map((l) => {
 // ── 3b. the macOS menu bar vs the keymap ──
 const MENU_JSON = join(repo, "src-tauri/src/native/menu.json");
 const MENU_RS = join(repo, "src-tauri/src/native/menu.rs");
-const WEBVIEW_CHORDS = ["mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", "mod+f", "mod+backslash", "mod+k", "mod+j", "mod+,"];
+const WEBVIEW_CHORDS = ["mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", "mod+f", "mod+b", "mod+backslash", "mod+k", "mod+j", "mod+,"];
 const menu = [];
 {
   const rsList = /WEBVIEW_CHORDS: &\[&str\] = &\[([^\]]*)\]/.exec(readFileSync(MENU_RS, "utf8"));

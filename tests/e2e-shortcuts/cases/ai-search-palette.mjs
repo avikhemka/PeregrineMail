@@ -2527,8 +2527,10 @@ test("Settings content keys: → enters the section, ↓/↑ go row to row, ← 
   await app.press("down");
   assert.equal(await rowOfFocus(app), "general.sidebar");
   await app.press("down");
+  assert.equal(await rowOfFocus(app), "general.readingPane");
+  await app.press("down");
   assert.equal(await rowOfFocus(app), "general.openAtLogin");
-  await app.press("up");
+  await app.press("up", "up");
   assert.equal(await rowOfFocus(app), "general.sidebar");
   await app.press("left");
   assert.equal(await app.eval(() => document.activeElement?.classList.contains("set-nav-item") && document.activeElement.textContent?.includes("General")), true, "← is back on General in the list");

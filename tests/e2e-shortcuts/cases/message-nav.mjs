@@ -201,10 +201,16 @@ test("After a click into a message's body, ⌥↑ / ⌥↓ move from that messag
   await nuntil(app, (x) => x.current === "m23" && !x.open.includes("m23"), "O after a click collapses the current message");
 });
 
-test("Message keys in the list do nothing (no conversation opens, the cursor stays)", { query: LONG, covers: covers("list") }, async (app) => {
-  for (const k of ALL) {
+test("Message keys in the list do nothing (no conversation opens, the cursor stays); O opens the cursor's conversation, toggling nothing", { query: LONG, covers: covers("list") }, async (app) => {
+  for (const k of ALL.filter((x) => x !== "o")) {
     await app.unchanged(() => app.press(k), (s) => JSON.stringify([s.thread, s.cursor?.id, s.rows.length, s.dialogs, s.toasts]), `${k} in the list`, 150);
   }
+  // O is thread.open's key in a list (Gmail's): the conversation opens in its opening layout.
+  const s0 = await app.state();
+  await app.press("o");
+  await app.until((x) => x.thread?.id === s0.cursor.id, "O opened the cursor's conversation");
+  const n = await nuntil(app, (x) => x.drawn.length > 0, "messages drawn");
+  assert.deepEqual(n.open, ["m23"], "the opening layout: only the latest open (O toggled nothing)");
 });
 
 test("In the composer the message keys are the editor's: ⌘↑ moves the caret to the start, O types; the conversation's messages stay put", { query: LONG, covers: covers("composer") }, async (app) => {

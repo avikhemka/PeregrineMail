@@ -84,6 +84,28 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
 
+**Reading pane and ⌘B (owner request, 6 Dec 2026, branch `pane-view`, unreleased; spec
+docs/reading-pane.md).** An optional three-column layout (Settings › General › Reading pane,
+View › Reading Pane, ⌘⇧\, palette "Turn reading pane on/off"): the list cursor's conversation
+beside the list. `openId` keeps meaning "the conversation has the keyboard"; a new `paneId` is
+what the pane shows (`src/features/thread/paneFollow.ts`: at once on a press or click, 90 ms after
+a held J stops, once search results settle; keys that act on the pane flush a waiting switch).
+↵ / Space / O move the keyboard into the pane, Esc comes back; ThreadView `keyScope`
+("full" | "preview" | "none") leaves Space and O to the list while it only previews. A preview
+counts as read after `reading.paneMarkReadAfter` seconds on screen (default 2; paused while the
+window is hidden; U cancels). Selection card, server-only rows never downloaded on a move,
+Reminders' cursor drives the pane, Scheduled and focus mode stay full width, narrow windows (main
+area under 780 / 764 px) fall back to one column without changing the setting. Divider: drag
+(CSS variable per frame, saved once), ←/→, double-click resets. ⌘B now toggles the sidebar (⌘\
+kept; `mod+b` in WEBVIEW_CHORDS so the composer keeps bold), inert in focus mode. Bench:
+`ui.pane_*` and `ui.key_e_done_pane` (`bench/ui/run.mjs --pane-only`); e2e
+`cases/reading-pane.mjs` (contexts pane-list, pane, pane-selection, pane-narrow; `?pane=right`,
+`?panedwell=N`, `?panew=N`). Review fixes: search, Reminders and the composer footer fit the
+list column / pane width; moving into the pane by any route (click in the pane or a message
+body, ↵ in Reminders) marks read once (Shell region effect); typing a search never starts the
+dwell; double-click moves in only on a row; the preview's Reply all shows no ↵; divider Esc
+blurs and its aria values follow the width. `sidebar.mjs` runs every ⌘\ case with ⌘B too.
+
 **Attachments (owner request, 6 Dec 2026, branch `attachments`; design and status
 docs/attachments.md).** A forward shows the attachments it carries (they were sent but never
 shown), keeps body images inline, waits for originals still downloading, offers files on earlier

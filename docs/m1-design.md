@@ -3695,3 +3695,11 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   hidden list's cursor row.
 - **Benches**: `focus.queue_first` / `focus.queue_page` (Rust, 100k fixture), `ui.focus_decide`
   / `ui.focus_skip` (bench/ui).
+
+## Reading pane (docs/reading-pane.md)
+
+The optional three-column layout and ⌘B are specified in docs/reading-pane.md (the contract):
+`openId` (thread context, owns the keyboard) vs `paneId` (what the pane shows), the follow rules
+in `src/features/thread/paneFollow.ts`, ThreadView `keyScope`, mark-as-read dwell
+(`reading.paneMarkReadAfter`), the narrow-window fallback (`paneFits`, `clampListWidth` in
+`src/features/settings/layout.ts`) and the `ui.pane_*` budgets.
