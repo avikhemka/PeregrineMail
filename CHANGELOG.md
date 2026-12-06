@@ -5,47 +5,49 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
-## Unreleased
+## 0.3.0 — 6 Dec 2026
+
+Getting through email should feel like a breeze. Focus now walks your mail in an order that makes sense, every finish line feels like one, and the new Insights page (`G` `Y`) shows the time Peregrine has bought back for you.
 
 ### New
-- Focus's Smart order now works through your mail in sections you can see: what needs you first, then today's mail, this week's, and then your backlog one month at a time. The bar shows which section you're in and how many are left in it.
-- Press `]` in Focus to skip to the next section, or `[` to go back to the previous one.
-- Mail from the same sender, like a run of notifications, now comes one after another in Focus, so you can clear it in a row.
-- When you've handled everything from this week, Focus tells you you're caught up and offers a natural place to stop, or to keep going into the backlog.
-- See the time Peregrine buys back for you: a careful estimate of the minutes and clicks you saved, with "How we count" explaining every number. Everything stays on your Mac.
-- A quiet "Today" line in the sidebar and a "Your week" view show what you've handled and how your inbox is shrinking.
-- Inbox zero, a cleared split, a finished month and a shrinking inbox now each get a calm moment of their own.
-- The inbox shows how many people are waiting on you, with one press to start Focus.
-- Settings → Reading → Progress and celebration lets you tone all of this down or turn it off.
-- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply now compared with before Peregrine started counting. Everything is counted on your Mac, and every number explains how it was worked out.
-- Insights shows what was done for you: replies started from answer chips, the facts and phrasing Peregrine caught before you sent, and the new promises it flagged.
-- Insights describes your mail and how you handle it, in a few plain lines with the numbers behind them, and adds a new chapter as you go. You can ask AI to write it up, sending only those numbers.
-- Your records, each with its date: your busiest day, your best run, your lowest inbox.
-- Copy your time bought back as an image with `⌘⇧C`.
+- Focus's Smart order now works through your mail in sections you can see: what needs you first, then today's mail, this week's, and then your backlog one month at a time. The bar shows which section you're in and how many are left in it. (#34)
+- Press `]` in Focus to skip to the next section, or `[` to go back to the previous one. (#34)
+- Mail from the same sender, like a run of notifications, now comes one after another in Focus, so you can clear it in a row. (#34)
+- When you've handled everything from this week, Focus tells you you're caught up and offers a natural place to stop, or to keep going into the backlog. (#34)
+- See the time Peregrine buys back for you: a careful estimate of the minutes and clicks you saved, with "How we count" explaining every number. Everything stays on your Mac. (#34)
+- A quiet "Today" line in the sidebar and a "Your week" view show what you've handled and how your inbox is shrinking. (#34)
+- Inbox zero, a cleared split, a finished month and a shrinking inbox now each get a calm moment of their own. (#34)
+- The inbox shows how many people are waiting on you, with one press to start Focus. (#34)
+- Settings → Reading → Progress and celebration lets you tone all of this down or turn it off. (#34)
+- Insights (`G Y`): a page of what Peregrine has done for you. The time and clicks it bought back, a year of your mail at a glance, your inbox going down, and how quickly you reply now compared with before Peregrine started counting. Everything is counted on your Mac, and every number explains how it was worked out. (#34)
+- Insights shows what was done for you: replies started from answer chips, the facts and phrasing Peregrine caught before you sent, and the new promises it flagged. (#34)
+- Insights describes your mail and how you handle it, in a few plain lines with the numbers behind them, and adds a new chapter as you go. You can ask AI to write it up, sending only those numbers. (#34)
+- Your records, each with its date: your busiest day, your best run, your lowest inbox. (#34)
+- Copy your time bought back as an image with `⌘⇧C`. (#34)
 
 ### Improved
-- Focus shows your pace and roughly how long is left, and the count and progress bar move as you go.
-- Switching between Smart, Newest and Oldest in Focus keeps your place in each: going back to Smart returns to the conversation you were on in Smart, and an order you haven't opened yet starts at its beginning.
-- The order buttons in the Focus bar change the order for that session only; Focus always opens in the order chosen in Settings.
-- After a short session, Focus leads with what you actually got through: conversations decided, people no longer waiting on you, and the clicks you didn't make. Time saved shows once it's a minute or more, or as your week's total.
-- Getting the inbox under a round number now gets a quiet line in Focus too, where most of a backlog gets cleared.
-- In Newest and Oldest, months read as plain months ("December"), not "Backlog".
-- The inbox's "need you" count goes down the moment you decide something, and checks the server less often while mail is syncing.
-- The sidebar's Today line waits for your first decision of the day instead of showing "0 handled".
-- The reasons shown for each conversation in Focus are now accurate.
-- "Your week" links to the full Insights page.
-- If you still reach for the mouse for something a key does, Insights tells you which key.
+- Focus shows your pace and roughly how long is left, and the count and progress bar move as you go. (#34)
+- Switching between Smart, Newest and Oldest in Focus keeps your place in each: going back to Smart returns to the conversation you were on in Smart, and an order you haven't opened yet starts at its beginning. (#34)
+- The order buttons in the Focus bar change the order for that session only; Focus always opens in the order chosen in Settings. (#34)
+- After a short session, Focus leads with what you actually got through: conversations decided, people no longer waiting on you, and the clicks you didn't make. Time saved shows once it's a minute or more, or as your week's total. (#34)
+- Getting the inbox under a round number now gets a quiet line in Focus too, where most of a backlog gets cleared. (#34)
+- In Newest and Oldest, months read as plain months ("December"), not "Backlog". (#34)
+- The inbox's "need you" count goes down the moment you decide something, and checks the server less often while mail is syncing. (#34)
+- The sidebar's Today line waits for your first decision of the day instead of showing "0 handled". (#34)
+- The reasons shown for each conversation in Focus are now accurate. (#34)
+- "Your week" links to the full Insights page. (#34)
+- If you still reach for the mouse for something a key does, Insights tells you which key. (#34)
 
 ### Fixed
-- Smart order in Focus no longer starts in an unexplained month, or jumps to a different one when you switch to Newest or Oldest and back.
-- Smart order no longer changes because you read a conversation, or because an AI summary arrived.
-- Focus no longer says "Automated" or "Cc or list" about mail when it doesn't know.
-- Focus never says "All decided." or "Inbox zero." while conversations are still left: it goes round to any it passed over, and the last card offers the rest.
-- When a change in Focus doesn't go through and is put back, Focus no longer counts it as done.
-- Undoing on the "caught up on this week" card and deciding again shows the card again.
-- Pressing `Z` in Focus brings the conversation back even when it was decided in another order.
-- "Caught up" in Your week now only counts your inbox, not a small split or label you emptied.
-- Fixed "1 conversations" and "1 need you", and a month from last year is now named with its year.
+- Smart order in Focus no longer starts in an unexplained month, or jumps to a different one when you switch to Newest or Oldest and back. (#34)
+- Smart order no longer changes because you read a conversation, or because an AI summary arrived. (#34)
+- Focus no longer says "Automated" or "Cc or list" about mail when it doesn't know. (#34)
+- Focus never says "All decided." or "Inbox zero." while conversations are still left: it goes round to any it passed over, and the last card offers the rest. (#34)
+- When a change in Focus doesn't go through and is put back, Focus no longer counts it as done. (#34)
+- Undoing on the "caught up on this week" card and deciding again shows the card again. (#34)
+- Pressing `Z` in Focus brings the conversation back even when it was decided in another order. (#34)
+- "Caught up" in Your week now only counts your inbox, not a small split or label you emptied. (#34)
+- Fixed "1 conversations" and "1 need you", and a month from last year is now named with its year. (#34)
 
 ## 0.2.21 — 6 Dec 2026
 
