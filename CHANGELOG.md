@@ -9,6 +9,8 @@ the change shipped in.
 
 ### Fixed
 - Previewing an attachment with `Space` no longer crashes macOS's Quick Look helper. For now it opens the file in its own app (Preview for PDFs and images); a built-in Quick Look panel is next. (#35)
+- In a long conversation, pressing a key that doesn't scroll (`Esc`, `O`, `⇧O`) no longer lets images still loading above push your place: the message you're on stays put. (#35)
+- A quick double `↵` on "Move or label…" or "Remind me…" in `⌘K` now always leaves the picker open, even on a busy Mac, instead of picking its first row. (#35)
 
 ## 0.3.0 — 6 Dec 2026
 

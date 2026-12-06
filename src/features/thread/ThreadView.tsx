@@ -197,8 +197,15 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     if (!el) return;
     const drop = () => (anchor.current = null);
     // A key press drops it in the capture phase, before any command runs: a message key sets
-    // a new one right after; Space, ⌘G, J… leave the scroll to themselves.
-    window.addEventListener("keydown", drop, true);
+    // a new one right after; Space, ⌘G, J… leave the scroll to themselves. Keys that never move
+    // the view (Esc, modifiers alone, O / ⇧O, letters that act elsewhere) keep the place held,
+    // or bodies still sizing above would push the current message out from under the reader.
+    const dropOnKey = (e: KeyboardEvent) => {
+      if (HOLDS_PLACE.has(e.key)) return;
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && !SCROLL_LETTERS.has(e.key)) return;
+      drop();
+    };
+    window.addEventListener("keydown", dropOnKey, true);
     el.addEventListener("wheel", drop, { passive: true });
     el.addEventListener("touchstart", drop, { passive: true });
     el.addEventListener("pointerdown", drop);
@@ -215,7 +222,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     return () => {
       el.removeEventListener("pg:frame-picked", picked);
       ro?.disconnect();
-      window.removeEventListener("keydown", drop, true);
+      window.removeEventListener("keydown", dropOnKey, true);
       el.removeEventListener("wheel", drop);
       el.removeEventListener("touchstart", drop);
       el.removeEventListener("pointerdown", drop);
@@ -1090,3 +1097,8 @@ function ThreadReminder({ threadId }: { threadId: string }) {
     </span>
   );
 }
+
+/** Keys that never scroll a conversation: pressing them keeps the held place (see dropOnKey). */
+const HOLDS_PLACE = new Set(["Escape", "Shift", "Meta", "Control", "Alt", "CapsLock", "Fn", "Tab"]);
+/** Single letters that do move the view (Space pages; J/K/N/P change conversation or message). */
+const SCROLL_LETTERS = new Set([" ", "j", "k", "J", "K", "n", "p", "N", "P"]);
